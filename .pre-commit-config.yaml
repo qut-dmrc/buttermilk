@@ -52,7 +52,7 @@ repos:
     hooks:
       - id: dprint
         name: dprint (md/json/yaml/toml/dockerfile)
-        entry: dprint fmt
+        entry: dprint fmt --allow-no-files
         language: system
         pass_filenames: true
         files: \.(md|json|ya?ml|toml)$|(^|/)Dockerfile$
