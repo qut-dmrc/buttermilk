@@ -1,4 +1,6 @@
-# Buttermilk Development Instructions
+# Buttermilk Development Instructions (Outgoing 0.x Transition Guide)
+
+> **Outgoing 0.x Transition Notice**: This guide documents legacy 0.x Hydra/`ExecutionContext`/flow development patterns and is **superseded for v2.0** by [`docs/specs/`](../../docs/specs/README.md) and [`.agent/CORE.md`](../CORE.md).
 
 This file contains Buttermilk-specific development patterns.
 

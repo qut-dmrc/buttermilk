@@ -1,17 +1,19 @@
-# Groupchat Flow Debugging
+# Groupchat Flow Debugging (Outgoing 0.x Transition Guide)
+
+> **Outgoing 0.x Transition Notice**: Groupchat A2A flows are cut in v2.0 (`docs/adr/0004-orchestration-and-data-connectors.md`). This guide applies solely to legacy 0.x troubleshooting.
 
 Evaluate substantive success of groupchat flows. Exit code 0 proves nothing - follow this hierarchy.
 
 ## Validation Hierarchy
 
-| Level | Check | What It Proves |
-|-------|-------|----------------|
-| 1 | Exit 0, no exceptions | Didn't crash |
-| 2 | Input data correct | Flow received valid input |
-| 3 | Config applied | Parameters match expectations |
-| 4 | Structural completeness | All agents participated |
-| 5 | Data quality | Outputs have required fields |
-| 6 | Semantic validation | **Actually worked** |
+| Level | Check                   | What It Proves                |
+| ----- | ----------------------- | ----------------------------- |
+| 1     | Exit 0, no exceptions   | Didn't crash                  |
+| 2     | Input data correct      | Flow received valid input     |
+| 3     | Config applied          | Parameters match expectations |
+| 4     | Structural completeness | All agents participated       |
+| 5     | Data quality            | Outputs have required fields  |
+| 6     | Semantic validation     | **Actually worked**           |
 
 ## GCS Locations
 
@@ -27,11 +29,13 @@ gs://{bucket}/runs/{PROJECT}/batch/session-{timestamp}-{id}/
 ### Find Session Path
 
 From logs, search for "Successfully saved data":
+
 ```bash
 grep "initial_bm_config" /tmp/bm_*.jsonl | jq -r '.event' | head -1
 ```
 
 Or construct from execution context:
+
 ```
 gs://prosocial-dev/runs/{PROJECT}/batch/session-{TIMESTAMP}-{ID}/
 ```
@@ -50,6 +54,7 @@ gsutil cat "gs://prosocial-dev/runs/TJA/batch/session-{ID}/initial_bm_config_*.j
 ```
 
 **Key fields to verify:**
+
 - `cfg.llms.judgers` - which models used
 - `cfg.run.limit` - record limit applied
 - `cfg.run.pipeline.processors[].variants` - parameter expansion
@@ -63,12 +68,14 @@ gsutil cat "gs://.../sessions/*.json" | jq '[.messages[].type] | group_by(.) | m
 ```
 
 **Expected in-band types** (post-JSONL fix):
+
 - `AgentOutput` - agent processing results
 - `ToolOutput` - tool/function results
 - `UserResponseMessage` - user feedback
 - `BaseRecord` subclasses - data records
 
 **OOB types (control signals, now excluded):**
+
 - `AgentAnnouncement`, `ConductorRequest`, `FlowEvent`
 - `TaskProcessingStarted`, `TaskProcessingComplete`
 - `StepRequest`, `FlowProgressUpdate`
@@ -104,14 +111,14 @@ cat /tmp/bm_*.jsonl | jq -r 'select(.event | test("finished task"; "i")) | [.tim
 
 ## Common False Positives
 
-| Claim | Why It's Insufficient |
-|-------|----------------------|
-| "Exit code 0" | Only means no crash |
-| "47 tests passed" | Tests might use fakes/mocks |
-| "Flow completed successfully" | Completion ≠ correctness |
-| "No errors in output" | Errors might be in different fields |
-| "Agent produced output" | Output might be garbage |
-| "Session log exists" | May contain only OOB messages |
+| Claim                         | Why It's Insufficient               |
+| ----------------------------- | ----------------------------------- |
+| "Exit code 0"                 | Only means no crash                 |
+| "47 tests passed"             | Tests might use fakes/mocks         |
+| "Flow completed successfully" | Completion ≠ correctness            |
+| "No errors in output"         | Errors might be in different fields |
+| "Agent produced output"       | Output might be garbage             |
+| "Session log exists"          | May contain only OOB messages       |
 
 ## Verification Checklist
 

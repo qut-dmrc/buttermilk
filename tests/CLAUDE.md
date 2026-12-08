@@ -1,4 +1,6 @@
-# Testing Instructions for buttermilk
+# Testing Instructions for buttermilk (Outgoing 0.x Transition Guide)
+
+> **Outgoing 0.x Transition Notice**: This file documents legacy 0.x `real_bm` / Hydra test conventions during transition and is **superseded for v2.0** by [`.agent/rules/tests.md`](../.agent/rules/tests.md) and [`docs/specs/`](../docs/specs/README.md). External `@../bots/...` paths referenced below do not exist in this repository.
 
 Load testing methodology and standards when working in tests/:
 

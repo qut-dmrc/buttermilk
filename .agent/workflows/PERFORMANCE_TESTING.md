@@ -1,4 +1,6 @@
-# Performance Testing Guide
+# Performance Testing Guide (Outgoing 0.x Transition Guide)
+
+> **Outgoing 0.x Transition Notice**: This guide documents legacy 0.x ChromaDB/MCP startup benchmarks and is **superseded for v2.0** by [`.agent/rules/tests.md`](../rules/tests.md) and [`docs/specs/`](../../docs/specs/README.md).
 
 This guide explains how to run, monitor, and maintain performance tests for Buttermilk startup optimization (Issue #284).
 
@@ -30,7 +32,7 @@ uv run pytest tests/ -m "not performance"
 
 ### Benchmark Modes
 
-#### 1. Simple Run (No Comparison)
+#### Simple Run (No Comparison)
 
 ```bash
 uv run pytest tests/performance/ --benchmark-only -v
@@ -38,7 +40,7 @@ uv run pytest tests/performance/ --benchmark-only -v
 
 This runs benchmarks and shows results, but doesn't compare against baseline.
 
-#### 2. Save as Baseline
+#### Save as Baseline
 
 ```bash
 # Using shell script
@@ -50,7 +52,7 @@ python scripts/performance/monitor_performance.py --baseline
 
 This runs tests and saves results as the new baseline for future comparisons.
 
-#### 3. Compare Against Baseline
+#### Compare Against Baseline
 
 ```bash
 # Using shell script
@@ -143,7 +145,7 @@ performance-baseline-main
 
 ## Local Development Workflow
 
-### 1. Before Making Performance Changes
+### Before Making Performance Changes
 
 ```bash
 # Create baseline before your changes
@@ -154,7 +156,7 @@ git checkout main
 git checkout my-feature-branch
 ```
 
-### 2. After Making Changes
+### After Making Changes
 
 ```bash
 # Compare against baseline
@@ -164,7 +166,7 @@ git checkout my-feature-branch
 ./scripts/performance/run_performance_tests.sh --baseline
 ```
 
-### 3. Iterative Development
+### Iterative Development
 
 ```bash
 # Run tests continuously during development
@@ -267,7 +269,7 @@ ls -la .benchmarks/reports/
 
 ## Best Practices
 
-### 1. **Mark Performance Tests**
+### Mark Performance Tests
 
 ```python
 @pytest.mark.performance
@@ -285,7 +287,7 @@ pytest -m performance
 pytest -m "not performance"
 ```
 
-### 2. **Disable Warmup for Testing**
+### Disable Warmup for Testing
 
 ```python
 embeddings = ChromaDBEmbeddings(
@@ -293,7 +295,7 @@ embeddings = ChromaDBEmbeddings(
 )
 ```
 
-### 3. **Use Temporary Directories**
+### Use Temporary Directories
 
 ```python
 def test_something(tmp_path):
@@ -302,7 +304,7 @@ def test_something(tmp_path):
     )
 ```
 
-### 4. **Assert on Requirements**
+### Assert on Requirements
 
 ```python
 def test_startup_performance():

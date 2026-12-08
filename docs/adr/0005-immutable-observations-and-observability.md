@@ -7,18 +7,18 @@ Buttermilk v1 mixed scholarly research outputs, intermediate record caches (`.ca
 ## Considered Options
 
 - Continue writing unified `ExecutionTrace` records to BigQuery as both trace log and dataset of record.
-- Strictly separate write-once, schema-versioned `Observation` + `RunManifest` Parquet artifacts (fail-loud on write or validation failure) from operational telemetry (`structlog` structured JSON logs plus version-pinned OpenTelemetry GenAI semantic-convention spans to local JSONL or optional Arize Phoenix / MLflow 3).
+- Strictly separate write-once, schema-versioned `Observation` + `RunManifest` artifacts (fail-loud on write or validation failure) from operational telemetry (`structlog` JSON logs plus native `pydantic_ai` instrumentation via `Agent.instrument_all()` / `InstrumentationSettings` emitting version-pinned OpenTelemetry GenAI semantic-convention spans to local JSONL or optional `[telemetry]` Arize Phoenix / MLflow 3 collectors).
 - Outsource primary observation persistence to an external LLM observability SaaS platform.
 
 ## Decision Outcome
 
-Chosen option: "Strictly separate write-once `Observation` artifacts from `structlog` + version-pinned OTel GenAI operational telemetry", because scholarly evidence must remain immutable, self-contained, and fail-loud independently of trace collector uptime or backend changes.
+Chosen option: "Strictly separate write-once `Observation` artifacts from `structlog` and native `pydantic_ai` OpenTelemetry GenAI operational telemetry", because scholarly evidence must remain immutable, self-contained, and fail-loud independently of trace collector uptime, while leveraging `pydantic_ai`'s built-in OTel instrumentation avoids maintaining bespoke LLM tracing wrappers.
 
 ### Consequences
 
-- Good, because research datasets never lose observations when telemetry sinks are disabled or filtered, and every failed observation cell is recorded loudly with explicit status and error provenance.
-- Good, because pinning OpenTelemetry GenAI semantic conventions avoids unversioned instrumentation drift (`traceloop-sdk`) while supporting local JSONL, Arize Phoenix, or MLflow 3 inspection.
-- Bad, because diagnostics and primary results live in distinct stores (OTel JSONL/Phoenix/MLflow vs Parquet `Observation` shards), joined via `run_id` and `observation_id`.
+- Good, because research datasets never lose observations when telemetry sinks are disabled or filtered, and missing/failed cells fail loudly or record explicit error provenance.
+- Good, because pinning OpenTelemetry GenAI semantic conventions via `InstrumentationSettings` removes unversioned `traceloop-sdk` auto-instrumentation drift while supporting local JSONL, Arize Phoenix, or MLflow 3 inspection.
+- Bad, because diagnostics and primary results live in distinct stores (OTel JSONL/Phoenix/MLflow vs Parquet/BigQuery `Observation` shards), joined via `run_id` and `observation_id`.
 
 ## History
 

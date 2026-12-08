@@ -1,59 +1,25 @@
----
-trigger: always_on
----
+# Buttermilk Testing Conventions
 
-## Core Philosophy: Mock Only at System Boundaries
+## Core Philosophy: Boundary Mocks and Deterministic Fakes
 
-We mock only at system boundaries—where our code interfaces with external systems. The "inside" of our application is tested with real logic and assertions.
+Test real internal transformation, manifest, schema, and backfill logic directly. Never mock internal `buttermilk.*` modules or business logic.
 
-**System Boundaries (OK to Mock)**:
-- Network: HTTP calls, API requests, websockets
-- Filesystem: File I/O (use `tmp_path`)
-- Time: System clock (use `freezegun`)
-- Environment: Environment variables
+- **Allowed mocks/fakes**:
+  - `pydantic_ai.models.test.TestModel` and `FunctionModel` for deterministic LLM and agent response testing.
+  - System-boundary fakes for HTTP/network transport, GCS/BigQuery clients (`[gcp]`), OIDC/Secret Manager lookups, subprocess/MCP transport (`[mcp]`), filesystem (`tmp_path`), clock/timestamps, and environment variables (`monkeypatch`).
+- **Disallowed**:
+  - Live API or live database calls in standard unit/PR test suites.
+  - Legacy 0.x real-infrastructure fixtures (`real_bm`, `real_conf`) or Zotero test workarounds (`ZOTERO_LIBRARY_ID`).
+  - Hardcoded concrete model names inside test helpers; use generic study alias placeholders (`coder_primary`, `embed_default`).
 
-**Our Code (NEVER Mock)**:
-- Anything in `buttermilk.*`
-- Business logic, data transformations, agents
-- Internal APIs and orchestration
+## Required v2.0 Test Coverage
 
-**Why?** Mocking internal code tests the mock, not your logic. Mock only external dependencies.
+- **Dry-run pre-flight**: Verify `--dry-run` resolves `models.yaml` aliases, validates explicit generation parameters, estimates cost bounds from `genai-prices` / `models-dev`, and exits `0` with zero outbound network calls.
+- **Schema and manifest invariants**: Verify `Record` (`reference_excluded=True`, pre-construction gold-label stripping), `RunManifest` (`hosting_provider`, `serving_region`, zero secret material), and `Observation` cross-field constraints (`status="ok"` vs `status="error"`, `embedding` vs `output_json`).
+- **Batch `custom_id` bijection and missing-item strictness**: Test that duplicates and unrecognized `custom_id` responses abort ingestion before writing shards, and missing responses emit `BatchMissingResponse` error rows and fail loudly unless `--allow-partial` is set.
+- **Write-once Parquet and NULL-safe backfills**: Verify prior `part-*.parquet` files stay byte-identical across retries and `COALESCE(prompt_hash, '')` anti-joins handle `fastembed` (`prompt_hash=None`) and `cots` cells without Cartesian multiplication.
+- **Prompt-caching static prefix order**: Verify system instructions, criteria/codebook, and output JSON schema serialize deterministically before per-record variable turns.
 
-## Test Categories
+## Execution
 
-**Unit Tests** (`tests/unit/`):
-
-- Individual functions/classes
-- Mock external APIs only (Vertex AI, Zotero API)
-- Never mock Buttermilk's own code
-- Fast, isolated
-
-**Integration Tests** (`tests/integration/`):
-
-- Multiple Buttermilk components together
-- Use `real_bm` fixture
-- May mock external APIs if needed
-- Test component integration
-
-**End-to-End Tests** (`tests/endtoend/`):
-
-- MANDATORY for task completion
-- Complete workflows (fetch → process → store)
-- REAL APIs, REAL storage, REAL data
-- NO mocks except truly unavoidable external systems
-- Run with `pytest -m endtoend`
-
-## Success Criteria
-
-**E2E tests must**:
-
-1. ✅ Use `real_bm` fixture
-2. ✅ Call real APIs
-3. ✅ Store in real databases
-4. ✅ Exercise complete workflow
-5. ✅ Validate end-to-end behavior
-6. ✅ Use realistic test data
-7. ✅ Clean up resources
-8. ✅ PASS before task is considered complete
-
-**Remember**: NO task is complete without passing E2E tests on real data with real APIs.
+Run tests with `uv run pytest` using `pytest-anyio` (never `pytest-asyncio`). See `docs/specs/` for verifiable acceptance criteria.

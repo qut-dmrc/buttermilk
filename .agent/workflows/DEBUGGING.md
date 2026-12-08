@@ -1,4 +1,6 @@
-# Buttermilk Debugging Instructions
+# Buttermilk Debugging Instructions (Outgoing 0.x Transition Guide)
+
+> **Outgoing 0.x Transition Notice**: This guide documents legacy 0.x `ws_debug_cli` and `ExecutionTrace` debugging and is **superseded for v2.0** by [`docs/specs/`](../../docs/specs/README.md) and [`.agent/rules/`](../rules/techstack.md).
 
 This file contains Buttermilk-specific debugging tools and workflows.
 
@@ -6,17 +8,17 @@ This file contains Buttermilk-specific debugging tools and workflows.
 
 **CRITICAL for Claude/LLM agents**: Debugging generates large outputs that can overflow context.
 
-| What | Location | How to use |
-|------|----------|------------|
-| **Console output** | Terminal | Monitor for errors/completion only - do NOT read full output into context |
-| **Debug logs** | `/tmp/bm_*.jsonl` | NEVER read manually; use `analyze` and `logs -n` commands with small limits |
-| **Session logs** | GCS: `gs://.../sessions/{groupchat_id}*.jsonl` | The substantive internal conversation - read THIS to understand how the groupchat worked |
+| What               | Location                                       | How to use                                                                               |
+| ------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| **Console output** | Terminal                                       | Monitor for errors/completion only - do NOT read full output into context                |
+| **Debug logs**     | `/tmp/bm_*.jsonl`                              | NEVER read manually; use `analyze` and `logs -n` commands with small limits              |
+| **Session logs**   | GCS: `gs://.../sessions/{groupchat_id}*.jsonl` | The substantive internal conversation - read THIS to understand how the groupchat worked |
 
 **Rules**:
+
 1. **Don't capture full flow output** - just run and watch for errors/completion
 2. **Debug logs are verbose** - always use scripts (`analyze`, `logs -l ERROR`) not `cat`
 3. **Session logs are the substance** - when you want to understand what actually happened in the groupchat, read the session log, not the debug log
-
 
 ## Quick Reference
 
@@ -186,10 +188,12 @@ cat /tmp/bm_*.jsonl | jq -r '[.timestamp, .level, .event] | @tsv'
 ### Log Analysis Tips
 
 **Note on Logs vs. Traces**:
+
 - **Logs** (`/tmp/bm_*.jsonl`) contain structured application events (debug, info, error). Use `ws_debug_cli` to analyze these.
 - **Execution Traces** are specialized objects (`ExecutionTrace`) often stored in BigQuery or exported separately. Do not attempt to use `trace_analysis` tools on standard log files.
 
 **Problem**: Log outputs are too verbose for analysis. **Solution**:
+
 ### Step 1: Analyze (always start here)
 
 ```bash
@@ -202,6 +206,7 @@ uv run python -m buttermilk.debug.ws_debug_cli analyze
 ```
 
 Returns:
+
 - Entry counts by severity level (debug, info, warning, error)
 - Error counts by module
 - Timeline (first/last timestamps)
@@ -267,16 +272,16 @@ cat /tmp/your_log.jsonl | jq 'select(.module=="llms")'
 
 ### Key log fields
 
-| Field | Description |
-|-------|-------------|
-| `timestamp` | ISO 8601 timestamp |
-| `level` | Log level: debug, info, warning, error |
-| `event` | Human-readable message |
-| `module` | Python module name |
-| `func_name` | Function that logged |
-| `exc_info` | Exception traceback (if error) |
-| `execution_context_id` | Links entries to same run |
-| `project_name` | Project using buttermilk |
+| Field                  | Description                            |
+| ---------------------- | -------------------------------------- |
+| `timestamp`            | ISO 8601 timestamp                     |
+| `level`                | Log level: debug, info, warning, error |
+| `event`                | Human-readable message                 |
+| `module`               | Python module name                     |
+| `func_name`            | Function that logged                   |
+| `exc_info`             | Exception traceback (if error)         |
+| `execution_context_id` | Links entries to same run              |
+| `project_name`         | Project using buttermilk               |
 
 ## DebugAgent Puppet Mode (Advanced)
 
@@ -328,30 +333,36 @@ cat /tmp/import.txt | grep "import time" | sort -k2 -rn | head -20
 ### Validation Hierarchy
 
 **1. Basic Success** (necessary but NOT sufficient)
+
 - Exit code 0
 - No exceptions/tracebacks
 
 **2. Input Validation** (often missed)
+
 - Verify the flow received correct input data
 - Check input was parsed properly
 - If input is wrong, output validity is meaningless
 
 **3. Config Audit**
+
 - Verify actual config used matches your assumptions
 - Check session log or hydra output for resolved config
 - If `llms=cheap` wasn't actually applied, you won't know from output alone
 
 **4. Structural Completeness**
+
 - Expected number of records processed (with `limit=1`, exactly 1)
 - Session log exists and is parseable (`.jsonl` in `sessions/`)
 - All expected agents participated (check message types in session log)
 
 **5. Data Quality**
+
 - Read the session log - check actual `AgentOutput` and `ToolOutput` messages
 - Look for `error` fields in outputs - empty means clean execution
 - Verify outputs match expected schema (required fields, correct types)
 
 **6. Semantic Validation** (requires human judgment)
+
 - For judgment flows: Did the judge produce a score AND rationale?
 - Is the output coherent and responsive to the input?
 - Does the judgment contradict the input data?
@@ -359,6 +370,7 @@ cat /tmp/import.txt | grep "import time" | sort -k2 -rn | head -20
 ### Session Log Analysis
 
 The session log (`.jsonl` in `sessions/{groupchat_id}/`) captures in-band messages only:
+
 - `ToolOutput` - tool/function results
 - `AgentOutput` - agent processing results
 - `UserResponseMessage` - user feedback
@@ -367,29 +379,29 @@ The session log (`.jsonl` in `sessions/{groupchat_id}/`) captures in-band messag
 **To validate a flow ran correctly:**
 
 ```bash
-# 1. Find the session log
+# Step 1: Find the session log
 ls -la sessions/
 
-# 2. Count messages by type
+# Step 2: Count messages by type
 cat sessions/*.jsonl | jq -r '.type' | sort | uniq -c
 
-# 3. Check for error fields in any message
+# Step 3: Check for error fields in any message
 cat sessions/*.jsonl | jq 'select(.content.error != null and .content.error != [])'
 
-# 4. Extract agent outputs for review
+# Step 4: Extract agent outputs for review
 cat sessions/*.jsonl | jq 'select(.type == "AgentOutput") | .content'
 ```
 
 ### What "Ran Perfectly" Actually Means
 
-| Level | What it proves |
-|-------|----------------|
-| Exit 0 | Didn't crash |
-| No errors in logs | No exceptions thrown |
-| Session log exists | Messages were exchanged |
-| Expected agent count | All agents participated |
-| Output has required fields | Schema compliance |
-| Output is semantically valid | **Actually worked** |
+| Level                        | What it proves          |
+| ---------------------------- | ----------------------- |
+| Exit 0                       | Didn't crash            |
+| No errors in logs            | No exceptions thrown    |
+| Session log exists           | Messages were exchanged |
+| Expected agent count         | All agents participated |
+| Output has required fields   | Schema compliance       |
+| Output is semantically valid | **Actually worked**     |
 
 **The last level requires reading the actual output content and verifying it makes sense for the input.**
 

@@ -2,8 +2,9 @@
 description:
 ---
 
-## Buttermilk-Specific Requirements
+> **Outgoing 0.x Transition Notice**: This workflow documents legacy 0.x `real_bm` and `ZoteroSource` E2E test conventions and is **superseded for v2.0** by [`.agent/rules/tests.md`](../rules/tests.md) and [`docs/specs/`](../../docs/specs/README.md).
 
+## Buttermilk-Specific Requirements
 
 - **Use real_bm fixture** - Never load config directly
 - **Mock only boundaries** - Never mock buttermilk.* code
@@ -87,7 +88,6 @@ All development tasks MUST include end-to-end tests that pass with:
 
 **A task is NOT complete until E2E tests pass.**
 
-
 ## Performance Testing
 
 ```bash
@@ -132,7 +132,6 @@ async def test_with_real_config(real_bm):
 - Live data
 - Curated output to prove functionality to human operators
 
-
 ## Standalone Validation - FORBIDDEN
 
 **NEVER**:
@@ -147,4 +146,3 @@ async def test_with_real_config(real_bm):
 - "Let me create a test to verify..." → Use pytest in `tests/`
 - "I'll run python -c to check..." → Use pytest
 - "Let me validate with a quick script..." → Use pytest
-

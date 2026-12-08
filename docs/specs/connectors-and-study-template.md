@@ -1,84 +1,116 @@
-# Connectors, Configuration, and Study Template Specification
+# Connectors, Configuration, and Study Starter Specification
 
-**Status**: Target Specification (v2.0)
+- **Status**: Target Specification (v2.0)
 
-## 1. Configuration, Secrets, and Model Aliases
+## Configuration, Secrets, and Model Aliases
 
-### 1.1 Runtime Config (`pydantic-settings`)
+### Runtime Config (`pydantic-settings`)
 
-- Configuration loads via `pydantic-settings` from typed environment variables, study `pyproject.toml`/YAML settings, and CLI overrides—with `extra="forbid"` to fail loudly on unknown keys.
+- Configuration loads via `pydantic-settings` from typed environment variables, study configuration files, and CLI overrides, with `extra="forbid"` to fail loudly on unknown keys.
 - **No Hydra / OmegaConf**: Recursive YAML `_target_` instantiation and runtime config interpolation magic are removed.
-- **No Disk Secret Caching**: Secret Manager payloads are NEVER written to `~/.cache/buttermilk/models/models.json` or any other disk cache. API keys and service tokens enter strictly at runtime via environment variables or OIDC-authenticated Secret Manager lookups kept ephemeral in memory.
+- **No Disk Secret Caching**: Secret Manager payloads are NEVER written to `~/.cache/buttermilk/models/models.json` or any other file on disk. API keys and service tokens enter strictly at runtime via environment variables or OIDC-authenticated Secret Manager lookups kept ephemeral in memory (`[gcp]`).
 - **No Hardcoded Cloud Defaults**: Buttermilk ships zero project-specific cloud project IDs, bucket names, dataset IDs, or secret names.
 
-### 1.2 Study `models.yaml` and Explicit Parameters
+### Study `models.yaml` Collaborator Schema and Parameters
 
-Researchers declare model aliases locally inside each study repository (e.g., `config/models.yaml`) and bind explicit methodological parameters per alias or sweep:
+Each study repository defines `models.yaml` locally so any collaborator clones and runs identically with explicit provenance (`hosting_provider`, `serving_region`, and researcher generation parameters):
 
-- `model_alias`: Researcher-defined stable study label (e.g., `coder_primary`, `baseline_open`).
-- `provider_model`: Full `pydantic-ai-slim` provider/model identifier (e.g., OpenAI-compatible gateway, OpenRouter slug, or direct provider supported by `pydantic-ai-slim`).
-- `parameters`: Explicit `temperature`, `max_tokens`, `top_p`, and `seed` (when supported). Omitting required methodological fields triggers pre-flight validation failure unless the study schema explicitly documents provider-fixed constraints (e.g., reasoning-only parameters).
-- `pricing`: Auto-resolved at manifest creation via `genai-prices` and `models.dev`, failing loudly or requiring an explicit researcher override in `models.yaml` if an uncatalogued/self-hosted model lacks price metadata.
+```yaml
+models:
+  coder_primary:
+    provider_model: openai/gpt-4o-mini
+    hosting_provider: openrouter
+    serving_region: global
+    parameters:
+      temperature: 0.0
+      max_tokens: 1024
+      top_p: 1.0
+      seed: 42
+    concurrency: 20
+    backoff:
+      initial_delay_s: 1.0
+      max_delay_s: 60.0
+      max_attempts: 5
 
-## 2. Data & Storage Connectors (`dlt` / DuckDB / Polars)
+  embed_default:
+    provider_model: BAAI/bge-small-en-v1.5
+    hosting_provider: local
+    serving_region: null
+    config:
+      chunk_tokens: 512
+      chunk_overlap: 64
+```
 
-| Connector               | Role in v2.0                                                               | Implementation Basis                                    | Required vs Optional        |
-| ----------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------- | --------------------------- |
-| Local Parquet Shards    | Primary write-once output store (`observations/`, `manifests/`)            | Polars / PyArrow schema validation                      | **Required (Default)**      |
-| DuckDB Analytical Views | Local ad-hoc backfill anti-joins & study exploration                       | DuckDB querying local or `hf://` Parquet                | **Required (Default)**      |
-| `dlt` Pipelines         | Declarative ingestion from corpora & optional loading to remote warehouses | `dlt` (`filesystem` / `duckdb` / optional `bigquery`)   | **Required for connectors** |
-| Dataset Versioning      | Immutable corpus & shard publication                                       | Git/DVC or Hugging Face Hub (`hf://datasets/...`)       | Study choice                |
-| BigQuery / GCS          | Remote analytical sink for large multi-project teams                       | Optional extra (`buttermilk[gcp]`) loaded via `dlt`/GCS | **Optional extra**          |
+- **Methodological parameters (`temperature`, `max_tokens`, `top_p`, `seed`)**: Omitting declared required parameters triggers pre-flight validation failure unless the alias policy explicitly marks fixed provider constraints.
+- **Operational rate limits (`concurrency`, `backoff`)**: Explicit safe per-provider defaults prevent thundering-herd throttling while remaining logged in `RunManifest.execution_env`.
+- **Pricing snapshots**: `genai-prices` + `models-dev` resolve token pricing at `RunManifest` creation, requiring an explicit `pricing_override` entry in `models.yaml` if an uncatalogued/self-hosted model lacks price metadata.
+
+### Collaborator Quickstart (Env and OIDC)
+
+1. Sync dependencies: `uv sync --locked` (adding `--extra gcp` when using Secret Manager or BigQuery/GCS).
+2. Authenticate credentials ephemerally in runtime environment:
+   - Local API keys: copy `.env.example` to `.env` (gitignored) or export provider keys (or `OPENROUTER_API_KEY`).
+   - Institutional cloud runs: authenticate via `gcloud auth application-default login` locally or workload OIDC in Cloud Run Jobs, referencing Secret Manager secret names via env vars (`BM_SECRETS_*`), never disk files.
+3. Validate configuration and cost bounds before spending tokens: `uv run buttermilk observe --config study.yaml --dry-run`.
+4. Run an end-to-end smoke check before scaling: `uv run buttermilk observe --config study.yaml --smoke 5`.
+
+## Equal First-Class Data and Storage Connectors
+
+Buttermilk v2.0 supports single-scholar local workflows and multi-researcher GCP warehouse pipelines as equal first-class paths:
+
+| Connector                         | Role in v2.0                                                                                       | Implementation Basis                                                                            | Packaging                        |
+| --------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------- |
+| Local Parquet + DuckDB/Polars     | Primary local write-once shards (`observations/`, `manifests/`) and NULL-safe anti-join backfills  | Polars, PyArrow, DuckDB                                                                         | **Core (Default)**               |
+| BigQuery + GCS (`[gcp]`)          | Multi-user warehouse tables, GCS Parquet shard/batch-index URIs (`gs://`), and OIDC Secret Manager | `dlt[bigquery]`, `google-cloud-storage`, `google-cloud-bigquery`, `google-cloud-secret-manager` | **Optional `[gcp]` extra**       |
+| Warehouse Loaders (`[warehouse]`) | Declarative ingestion and remote destination normalization                                         | `dlt` (`filesystem` / `duckdb` / SQL warehouses)                                                | **Optional `[warehouse]` extra** |
+| Hugging Face Datasets (`[hf]`)    | Immutable corpus reads and shard writes on `hf://datasets/...`                                     | `huggingface-hub`, `fsspec`, `hf-transfer`                                                      | **Optional `[hf]` extra**        |
 
 ### Sink Guarantees
 
-- Backfill anti-joins execute directly against Parquet/DuckDB (or optional remote destination) via `ObservationSink.existing_keys()` prior to inference dispatch.
-- `dlt` normalizers preserve exact `RunManifest` JSON and typed `Observation` columns without implicit column coercion.
+- Backfill anti-joins execute directly against target storage (DuckDB over local/`hf://` Parquet or BigQuery under `[gcp]`) via `ObservationSink.existing_keys()` prior to inference dispatch.
+- Pre-submit batch `custom_id` indices persist to the active durable study sink (local `manifests/` or GCS `gs://...` / BigQuery under `[gcp]`), never container `/tmp`.
 
-## 3. Execution Runners & Serverless Compute
+## Execution Runners and Serverless Compute
 
 Buttermilk v2.0 ships stateless CLI/Python entrypoints rather than continuous daemons (`Consumer`, `SessionManager`, `slackbot`) or WebSocket servers:
 
-1. **Local Execution**: `uv run buttermilk observe --config ...` (supports `--dry-run`, `--smoke N`, `--limit`, `--shard-index`/`--shard-count`).
-2. **Cloud Run Jobs + Cloud Workflows**: Containerized single-shard executions parameterized by shard index and manifest URI, scaling to zero between sweeps.
-3. **Hugging Face Jobs (`hf jobs uv run`)**: Zero-server script execution reading/writing `hf://` Parquet corpora and observation datasets directly using `uv` inline or locked environments.
-4. **Prefect 3 Push Work Pools (Optional)**: Lightweight orchestration wrapper for researchers wanting scheduled sweeps or retry tracking across Cloud Run / serverless push workers without hosting a Buttermilk worker daemon.
+1. **Local Execution**: `uv run buttermilk observe --config study.yaml` (supports `--dry-run`, `--smoke N`, `--limit`, `--shard-index`/`--shard-count`, `--allow-partial`).
+2. **Cloud Run Jobs + Cloud Workflows**: Containerized single-shard executions parameterized by shard index and durable GCS/BigQuery sink URI, scaling to zero between sweeps.
+3. **Hugging Face Jobs (`hf jobs uv run`)**: Zero-server script execution reading/writing `hf://` Parquet corpora and observation datasets directly using `uv` locked environments.
+4. **External Prefect 3 Push Work Pools**: External Prefect deployments invoke the stateless `buttermilk` CLI entrypoint directly on serverless push workers without requiring Prefect wrapper code inside `buttermilk`.
 
-### Required Pre-Flight Gates
+## External Tools and Corpora Boundary (MCP `2026-07-28`)
 
-- `--dry-run`: Resolves settings, loads aliases and pricing snapshots, validates MCP connectivity (if configured), queries existing shard keys, prints planned cell count vs skipped backfill count and estimated USD upper bound, and exits `0` without calling model APIs.
-- `--smoke N`: Executes `N` records synchronously, writes a tagged smoke shard + manifest, verifies Parquet schema and OTel/JSONL emission, and exits cleanly before researchers authorize full batch runs.
+External interactive data sources and bibliographic tools MUST NOT live inside `buttermilk` core dependencies:
 
-## 4. External Tools & Corpora Boundary (MCP `2026-07-28`)
+- When the optional `[mcp]` extra (`pydantic-ai-slim[mcp]`) is installed, Buttermilk uses PydanticAI's native **Model Context Protocol (`2026-07-28` specification)** client toolsets directly over configured `stdio` or **Streamable HTTP** transports declared in study config (no custom wrapper layer needed).
+- Zotero workflows migrate completely out of core (`libs/zotero.py` removed) to external MCP servers such as `zotero-mcp`, invoked during study corpus preparation or as MCP toolsets bound during `pydantic-ai-slim` runs.
+- MCP tool call arguments and outputs observed during a run are hashed and captured in `Observation.output_json` / `RunManifest` metadata so tool-augmented runs remain reproducible.
 
-External interactive data sources and bibliographic tools (such as Zotero libraries, archival search APIs, or scraping gateways) MUST NOT live inside `buttermilk` core dependencies.
+## Study Starter (`examples/study-starter/`) and Institutional Template Snippets
 
-- Buttermilk provides a lightweight MCP client conforming to the **Model Context Protocol (`2026-07-28` specification)** supporting configured `stdio` or authenticated HTTP/SSE tool servers declared in study config.
-- Zotero workflows migrate completely out of core (`libs/zotero.py` removed) to external MCP servers such as `zotero-mcp`, invoked either during corpus extraction scripts in the study repository or as declared MCP tools bound during `pydantic-ai-slim` runs.
-- MCP tool call arguments and results emitted during an observation run are hashed and recorded inside `Observation.output_json` / `RunManifest` metadata so tool-augmented runs remain reproducible.
+Rather than publishing a separate single-purpose Copier template repository, `buttermilk` ships:
 
-## 5. `uv` + Copier Study Repository Template
-
-Every HASS research project initializes from a companion Copier template (`uv init` + `copier copy`) enforcing strict separation between observation capture and downstream evaluation:
+1. **`examples/study-starter/` inside this repository**: A complete, directly runnable reference study layout for individual scholars.
+2. **Reusable Copier module snippets**: Optional `copier` fragments/answers documented alongside `examples/study-starter/` so institutional teams can drop Buttermilk observation capture cleanly into their existing research-pipeline Copier templates.
 
 ```text
 my-hass-study/
-├── pyproject.toml                 # Pins buttermilk>=2.0,<3.0 + study analytics deps (dbt, statsmodels, etc.)
+├── pyproject.toml                 # Pins buttermilk>=2.0,<3.0 (plus optional [gcp]/[embed]/[mcp]) + study analytics (dbt, stats)
 ├── uv.lock                        # Locked environment hashed into RunManifest.uv_lock_hash
-├── study.yaml                     # pydantic-settings config + explicit MCP server declarations (e.g., zotero-mcp)
-├── models.yaml                    # Study model aliases + explicit generation parameters
-├── prompts/                       # Versioned templates + Pydantic output models
-├── corpus/                        # Immutable raw/prepared inputs (Git/DVC or hf:// pointers) + human labels (isolated)
-├── observations/                  # Write-once Buttermilk Parquet shards + manifests/
+├── .env.example                   # Documents required runtime API keys / OIDC env vars (no secrets committed)
+├── study.yaml                     # pydantic-settings config (local Parquet or [gcp] GCS/BigQuery sink + optional MCP servers)
+├── models.yaml                    # Study model aliases, hosting_provider, serving_region, explicit params, concurrency/backoff
+├── prompts/                       # Versioned templates (static system/codebook prefix first) + Pydantic output models
+├── corpus/                        # Immutable raw/prepared inputs (Git/DVC/hf:///GCS) + isolated reference_labels (stripped pre-Record)
+├── observations/                  # Optional local write-once Parquet shards + manifests/ (or gs:// + BigQuery under [gcp])
 ├── dbt/                           # Study-owned validity checks, ground-truth joins, aggregation marts
-├── analysis/                      # Study-owned IRR, statistical models, figures (Quarto/Marimo/Python)
-└── scripts/
-    └── observe.py                 # Stateless entrypoint calling Buttermilk sync/batch runners
+└── analysis/                      # Study-owned IRR, statistical models, figures (Quarto/Marimo/Python)
 ```
 
-## 6. Verifiable Acceptance Criteria
+## Verifiable Acceptance Criteria
 
-1. **Zero Secret Persistence**: Running a full sweep with OIDC/env Secret Manager credentials creates zero files under `~/.cache/buttermilk/models/` and writes zero secret values into `RunManifest` or Parquet shards.
-2. **Local-First Execution**: A newly scaffolded Copier study repository runs `--dry-run` and a `--smoke 2` local observation sweep via `uv run` producing valid DuckDB-queryable Parquet shards with zero GCP credentials or cloud services configured.
-3. **MCP Isolation**: Removing Zotero credentials or external corpus packages does not prevent `buttermilk` installation or unit tests from running (`ZOTERO_LIBRARY_ID="0"` workarounds eliminated); Zotero access succeeds only when a study explicitly configures an external `zotero-mcp` server.
-4. **Portable Serverless Parity**: Running identical shard flags locally (`uv run`) and inside a Cloud Run Job or `hf jobs uv run` produces schema-identical Parquet shards differing only in `RunManifest.execution_env`, `run_id`, and timestamps.
+1. **Zero Secret Persistence**: Running sweeps with env or `[gcp]` OIDC Secret Manager credentials creates zero files under `~/.cache/buttermilk/models/` and writes zero secret values into `RunManifest`, `batch_index`, or `Observation` outputs.
+2. **Dual Storage Parity**: Running the same study starter against local Parquet + DuckDB and against `[gcp]` GCS + BigQuery produces schema-identical `Observation` and `RunManifest` records differing only in storage URIs and execution metadata.
+3. **MCP Isolation**: Removing Zotero credentials or `[mcp]` does not prevent `buttermilk` installation or core unit tests from passing (`ZOTERO_LIBRARY_ID="0"` CI workarounds eliminated); Zotero access activates only when `[mcp]` and an external `zotero-mcp` server (`stdio` or Streamable HTTP) are configured.
+4. **Template & Starter Readiness**: Cloning `examples/study-starter/` runs `--dry-run` and `--smoke 2` cleanly via `uv run` with zero hardcoded cloud defaults.

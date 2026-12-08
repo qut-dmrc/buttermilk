@@ -7,20 +7,21 @@ Buttermilk v1 routed interactive LLM calls through `litellm` while preserving se
 ## Considered Options
 
 - Keep `litellm` as the central router alongside v1 batch, toxicity, and image generation wrappers.
-- Standardize on `pydantic-ai-slim` (`pydantic_ai.direct`, `BatchModelRequests`, `Embedder`, and OpenRouter/OpenAI-compatible routing), `fastembed` + `chonkie` for local ONNX embeddings and chunking, and a minimal optional `ObservationProducer` protocol for COTS/external predictors.
-- Maintain custom raw `httpx` REST wrappers per model provider inside Buttermilk.
+- Standardize on `pydantic-ai-slim` (`pydantic_ai.direct` and `pydantic_ai.direct.model_request_batch` / `Model.batch_*` for OpenAI, Anthropic, and Gemini Developer APIs), paired with thin official-SDK `BatchProducer` adapters for platforms PydanticAI batch excludes (Vertex AI multi-provider batch over `gs://` via `google-genai`, Azure batch via `openai.AzureOpenAI`, and OpenRouter batch via OpenAI-compatible/optional HTTP adapter), optional `[embed]` (`fastembed` + `chonkie`), and a minimal `ObservationProducer` protocol for COTS predictors.
+- Maintain custom raw `httpx` REST wrappers for every model provider inside Buttermilk.
 
 ## Decision Outcome
 
-Chosen option: "Standardize on `pydantic-ai-slim`, `fastembed` + `chonkie`, and a minimal optional `ObservationProducer` protocol", because `pydantic-ai-slim` eliminates `litellm` supply-chain exposure while sharing typed Pydantic structured output contracts across sync and batch execution, and `ObservationProducer` decouples external COTS predictors from core installs.
+Chosen option: "Standardize on `pydantic-ai-slim` (`pydantic_ai.direct.model_request_batch`), thin official-SDK `BatchProducer` adapters where PydanticAI batch lacks coverage, optional `[embed]`, and `ObservationProducer`", because removing `litellm` eliminates supply-chain exposure while sharing typed Pydantic output validation across sync and batch paths, and thin official-SDK batch adapters handle Vertex AI (`gs://`), Azure deployments, and OpenRouter without re-inventing v1 wrapper layers.
 
 ### Consequences
 
-- Good, because `litellm`, `toxicity/`, `imagegen`, and duplicated `batch/` JSONL provider code are removed completely with zero shims.
-- Good, because `fastembed` and `chonkie` provide local embeddings and deterministic chunking without requiring `torch` or `transformers` in core dependencies.
-- Bad, because researchers using COTS moderation APIs or bespoke local models must implement or install lightweight optional `ObservationProducer` adapters.
-- Bad, because non-OpenAI-compatible endpoints outside `pydantic-ai-slim` built-in providers rely on OpenRouter/compatible gateways or custom model providers.
+- Good, because `litellm`, `toxicity/`, `imagegen`, and duplicated v1 `batch/` YAML-mapping layers are removed cleanly.
+- Good, because `fastembed` and `chonkie` move to an optional `[embed]` extra, keeping `torch`, `transformers`, and ONNX runtimes out of core installs when using remote APIs.
+- Good, because `hosting_provider` and `serving_region` remain explicit across direct (`[openai]`, `[anthropic]`, `[google]`), `[openrouter]`, `[vertex]`, and `[azure]` extras.
+- Bad, because PydanticAI's batch API excludes Vertex AI (`gs://` GCS JSONL jobs), Azure OpenAI (`AzureOpenAI` deployment/endpoint `api_version` batches), and OpenRouter, requiring three intentionally thin `BatchProducer` adapters maintained under optional extras.
+- Bad, because researchers using COTS moderation APIs or local ML weights must implement lightweight optional `ObservationProducer` adapters (`[evals]` / `[ml-heavy]`).
 
 ## History
 
-- Superseded v1 position: v1 migrated online agents from a `ClientType` enum to `LiteLLMWrapper` (`litellm`), while leaving direct `google.genai`, `openai`, `vertexai`, `huggingface_hub`, `replicate`, `boto3`, and `azure` SDK callers in `batch/`, `toxicity/`, `imagegen.py`, and `embeddings.py`.
+- Superseded v1 position: v1 migrated online agents from a `ClientType` enum to `LiteLLMWrapper` (`litellm`), while leaving direct `google.genai`, `openai`, `vertexai`, `huggingface_hub`, `replicate`, `boto3`, and `azure` SDK callers scattered across `batch/`, `toxicity/`, `imagegen.py`, and `embeddings.py`.
