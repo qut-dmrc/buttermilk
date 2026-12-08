@@ -1,0 +1,23 @@
+# Buttermilk v2.0 Technical Specifications
+
+**Core Thesis**: **Buttermilk observes; projects evaluate.**
+
+Buttermilk v2.0 is a stateless observation-capture library and `uv`/Copier study template for humanities and social science (HASS) research. It executes reproducible LLM, embedding, and external predictor passes over immutable corpus records and emits schema-versioned `Observation` and `RunManifest` artifacts. Downstream study repositories own domain corpora, dbt/SQL transformations, validity filtering, inter-rater reliability (IRR), statistical modelling, and publication artifacts.
+
+## Specification Index
+
+| Spec                                                                     | Focus                                                                                                           | Governing ADRs                                                                                                                                                                        |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [v2-architecture.md](v2-architecture.md)                                 | HASS user stories, v2 boundary, cuts, interfaces, and failure-prevention invariants                             | [0001](../adr/0001-v2-scope-and-observation-boundary.md), [0002](../adr/0002-llm-client-and-batch-strategy.md), [0005](../adr/0005-immutable-observations-and-observability.md)       |
+| [observation-and-manifest-schema.md](observation-and-manifest-schema.md) | Canonical `Record`, `RunManifest`, `Observation`, `custom_id` bijection, and schema evolution                   | [0001](../adr/0001-v2-scope-and-observation-boundary.md), [0003](../adr/0003-config-secrets-and-model-provenance.md), [0005](../adr/0005-immutable-observations-and-observability.md) |
+| [connectors-and-study-template.md](connectors-and-study-template.md)     | `pydantic-settings`, `dlt`/DuckDB/Polars Parquet sinks, serverless runners, MCP client, and Copier study layout | [0003](../adr/0003-config-secrets-and-model-provenance.md), [0004](../adr/0004-orchestration-and-data-connectors.md), [0006](../adr/0006-external-tools-via-mcp.md)                   |
+
+## Cross-Cutting Boundary
+
+| Concern                 | Owned by Buttermilk v2.0                                                                                          | Owned by Study Project Repository                            | Excluded (Dropped from v1 with Zero Compatibility)                                                   |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| Model & batch execution | `pydantic-ai-slim` (`pydantic_ai.direct`, `BatchModelRequests`, `Embedder`), OpenRouter/OpenAI-compatible routing | Model selection, prompt templates, parameter choices         | `litellm`, bespoke vendor HTTP/SDK wrappers, `imagegen`                                              |
+| Non-LLM & local tools   | Optional `ObservationProducer` protocol, `fastembed`, `chonkie`, MCP (`2026-07-28`) client                        | Choice of COTS services and MCP servers (e.g., `zotero-mcp`) | Built-in `toxicity/` classifiers, `libs/zotero.py`, `selenium`, `gspread`                            |
+| Configuration & secrets | `pydantic-settings`, env/OIDC injection, YAML alias schemas, `genai-prices`/`models.dev` snapshot                 | Study `.env`, repo-local `models.yaml`, prompt variables     | Hydra `_target_` overrides, cached `models.json`, hardcoded cloud project/bucket defaults            |
+| Storage & analytics     | `dlt` / DuckDB / Polars write-once Parquet shards (`Observation`, `RunManifest`)                                  | Domain corpora, dbt/SQL marts, validity filters, IRR, stats  | Mutable `.cache/records/`, mandatory BigQuery/GCS defaults, `QualScore`/`LLMScorer`                  |
+| Execution & telemetry   | Stateless CLI/shard steps (`Cloud Run Jobs`, `hf jobs uv run`, Prefect 3 Push), `structlog` + OTel GenAI spans    | Study workflow schedules, shard triggers, manuscripts        | `Consumer` daemon, `SessionManager`, `slackbot`, `frontend/chat` (`automod`), A2A groupchat, `weave` |

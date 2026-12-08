@@ -1,12 +1,19 @@
-# Buttermilk documentation
+# Buttermilk Documentation
 
-The structured documentation under `docs/` is still being written. For now, the most reliable references are:
+Authoritative architectural decisions and v2.0 technical specifications for Buttermilk (**"Buttermilk observes; projects evaluate"**).
 
-- **[`README.md`](../README.md)** — installation, quickstart, and the public Python API surface.
-- **[`examples/`](../examples/)** — runnable examples and notebooks for common patterns (flows, batch, visualisation, image analysis).
-- **[`conf/`](../conf/)** — Hydra YAML configs for every flow, LLM profile, and pipeline mode.
-- **[`CONTRIBUTING.md`](../CONTRIBUTING.md)** — development setup, test markers, release process.
+## Where to Start
 
-A full documentation site (likely MkDocs Material) is on the roadmap — see the [`Best-in-class polish`](https://github.com/qut-dmrc/buttermilk/milestones) milestone.
+- **[`README.md`](../README.md)** — Project positioning, v2.0 scope boundary, and zero-compatibility cuts from 0.x.
+- **[`docs/specs/README.md`](specs/README.md)** — v2.0 technical specifications:
+  - [`v2-architecture.md`](specs/v2-architecture.md) — HASS user stories, v2.0 boundaries, zero-compat interfaces, and failure-prevention invariants.
+  - [`observation-and-manifest-schema.md`](specs/observation-and-manifest-schema.md) — `Record`, `RunManifest`, `Observation`, `custom_id` attribution, and schema versioning.
+  - [`connectors-and-study-template.md`](specs/connectors-and-study-template.md) — `pydantic-settings`, `dlt`/DuckDB/Polars Parquet storage, serverless runners, MCP (`2026-07-28`), and Copier study template.
+- **[`docs/adr/README.md`](adr/README.md)** — MADR architectural decision records (`0001`–`0006`).
+- **[`CONTRIBUTING.md`](../CONTRIBUTING.md)** — Development workflow (`uv`), test markers, coding conventions, and release process.
 
-If something here is missing or wrong, please [open an issue](https://github.com/qut-dmrc/buttermilk/issues/new/choose).
+## Archival 0.x Design Context
+
+- [`design/pr435-caching-redesign.md`](design/pr435-caching-redesign.md) — Historical 0.x `litellm` prompt-caching analysis kept for provenance.
+
+If anything in these documents conflicts with observed repository behavior, [open an issue](https://github.com/qut-dmrc/buttermilk/issues/new/choose).

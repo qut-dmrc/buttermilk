@@ -1,191 +1,24 @@
-# Buttermilk Technology Stack & Architecture
+# Buttermilk v2.0 Technical Stack
 
-## Core Technologies
+Refer to `docs/specs/v2-architecture.md` and `docs/adr/README.md` for full rationale.
 
-### Language & Runtime
+## Adopted v2.0 Stack
 
-- **Python 3.10+** (3.12 recommended)
-  - Modern async/await support
-  - Type hints throughout
-  - Rich ecosystem for data science
+- **Runtime & Packaging**: Python managed with `uv` and locked `uv.lock`.
+- **LLM & Batch Execution**: `pydantic-ai-slim` (`pydantic_ai.direct`, `BatchModelRequests`, `Embedder`, OpenRouter/OpenAI-compatible routing) for typed structured outputs.
+- **Embeddings, Chunking & External Predictors**: `fastembed` (ONNX) and `chonkie`, plus a minimal optional `ObservationProducer` protocol for COTS or non-LLM scorers.
+- **Configuration & Provenance**: `pydantic-settings`, runtime env/OIDC secret injection, study `models.yaml` aliases, and `genai-prices`/`models.dev` snapshotted into immutable `RunManifest` JSON.
+- **Data & Storage**: `dlt`, DuckDB, and Polars writing immutable schema-versioned Parquet shards (`hf://` or Git/DVC versioning; BigQuery/GCS optional extras only).
+- **Observability**: `structlog` JSON operational logs and version-pinned OpenTelemetry GenAI semantic conventions (local JSONL default; optional Arize Phoenix or MLflow 3).
+- **Stateless Execution**: Single-run and shard-step CLI/Python entrypoints runnable locally (`uv run`), on Cloud Run Jobs + Cloud Workflows, via `hf jobs uv run`, or optional Prefect 3 Push Work Pools.
+- **External Tools**: Model Context Protocol (`2026-07-28`) client boundary connecting out-of-process tool servers (e.g., `zotero-mcp`).
+- **Testing & Linting**: `pytest` with `pytest-anyio`, `ruff`, and `dprint` (`dprint.json`).
 
-### Package Management
+## Explicit Zero-Compatibility Exclusions
 
-- **uv**: Fast, reliable Python package manager
-  - Always use: `uv run python ...`
-  - Dev dependencies: `uv add --dev <package>`
-  - Lock file ensures reproducibility
+Do not introduce dependencies on or compatibility layers for cut 0.x systems:
 
-### Key Dependencies
-
-#### Data Validation & Configuration
-
-- **Pydantic v2**: Data validation and settings
-  - Strict type checking
-  - Automatic validation
-  - JSON schema generation
-  - **NEVER** change `extra="forbid"` to suppress errors
-
-- **Hydra-core + OmegaConf**: Configuration management
-  - Hierarchical configuration composition
-  - Command-line overrides
-  - Interpolation support (`${llms.general}`)
-  - **ONLY** use YAML configs, no manual dicts
-
-#### Async & Concurrency
-
-- **anyio**: Core async support
-  - All I/O operations async
-  - Concurrent agent execution
-  - Non-blocking LLM calls
-
-- **Native agent runtime**: Agent communication and orchestration
-  - Message routing via topics
-  - Agent lifecycle management
-  - Background processing
-
-#### AI/ML Integration
-
-- **LLM Providers**:
-  - Google (Gemini models)
-  - Anthropic (Claude models)
-  - OpenAI (GPT models)
-  - Local models (Llama)
-
-- **Model Configuration**: Loaded from GCP Secret `models.json`
-  - Centralized model management
-  - Environment-specific configs
-  - Secure credential storage
-
-#### Web & API
-
-- **FastAPI**: REST API framework
-  - Auto-generated OpenAPI docs
-  - WebSocket support
-  - Async request handling
-
-- **httpx**: Async HTTP client
-  - Connection pooling
-  - Retry logic
-  - Timeout management
-
-#### Testing
-
-- **pytest + pytest-asyncio**: Testing framework
-  - Async test support
-  - Fixtures for common setups
-  - Parallel test execution
-
-- **weave**: Tracing and debugging
-  - LLM call tracking
-  - Performance monitoring
-  - Cost analysis
-
-## Architecture Patterns
-
-### Agent-Based Architecture
-
-#### Core Components
-
-1. **Agent** (`buttermilk._core.agent.Agent`)
-   - Base class for all processing units
-   - Async `_process()` method
-   - State management
-   - Tool definition support
-
-2. **Orchestrator** (`buttermilk._core.orchestrator.Orchestrator`)
-   - Manages flow execution
-   - Routes messages between agents
-   - Handles shared state/context
-
-3. **Contract** (`buttermilk._core.contract`)
-   - Pydantic models for messages
-   - Type-safe communication
-   - Validated data flow
-
-#### Agent Types
-
-- **LLMAgent**: Interfaces with language models
-- **HostAgent**: Coordinates group chats
-- **StructuredLLMHostAgent**: Tool-based coordination
-- **Custom Agents**: Domain-specific processors
-
-### Configuration Architecture
-
-#### Hydra Composition
-
-```yaml
-defaults:
-  - _self_
-  - local              # Environment settings
-  - llms: lite        # Model configs
-  - flows: []         # Flow definitions
-
-# Package directives for placement
-- /agents@agents: researcher
-- llms@bm.llms: full
-```
-
-#### Key Patterns
-
-- **Interpolation**: `${llms.general}` references
-- **Overrides**: `+flows=[osb,trans]` additions
-- **Composition**: Build from multiple files
-- **Validation**: Early fail with clear errors
-
-### Data Flow Architecture
-
-1. **YAML** → **Hydra** → **OmegaConf**
-2. **OmegaConf** → **Pydantic** validation
-3. **AgentInput** → **Agent** → **AgentOutput**
-4. **ExecutionTrace** captures execution history
-
-### Storage Architecture
-
-#### Storage Types
-
-- **Local**: File-based storage
-- **BigQuery**: Structured data warehouse
-- **GCS**: Object storage for large files
-- **Vector DBs**: For RAG applications
-
-#### Factory Pattern
-
-- `StorageFactory.create_config()` for validation
-- Discriminated unions for type safety
-- Environment-specific configurations
-
-### Architecture Principles
-
-#### Async-First
-
-- Better resource utilization
-- Responsive user experience
-- Natural fit for I/O-heavy workloads
-
-#### Modularity
-
-- Small, focused components
-- Clear interfaces
-- Composition over inheritance
-
-#### Type Safety
-
-- Pydantic models everywhere
-- Type hints required
-- Runtime validation
-
-#### Configuration-Driven
-
-- Behavior defined in YAML
-- No hardcoded values
-- Environment-specific overrides
-
-#### Error Handling
-
-- Fail fast with clear messages
-- Validation at boundaries
-- No defensive programming
-- Trust data contracts
-
-Remember: Every technical decision should support HASS researchers' needs. Performance optimizations should never compromise usability or reproducibility.
+- `litellm`, bespoke vendor HTTP/SDK wrappers, built-in `toxicity/` classifiers, `imagegen`, or duplicated `batch/` vendor managers.
+- Hydra (`hydra-core`/`omegaconf`), disk-cached `models.json`, hardcoded cloud project defaults, or `weave` stubs.
+- Continuous daemons (`Consumer`, `SessionManager`, `slackbot`, `recoveryrunner`), `frontend/chat` (`automod`), or A2A pub/sub orchestration (`Orchestrator`, `HostAgent`, `GroupchatProcessor`).
+- Built-in Zotero/scraping/Sheets libraries (`pyzotero`, `selenium`, `gspread`) or project-level evaluators (`QualScore`/`LLMScorer`).
