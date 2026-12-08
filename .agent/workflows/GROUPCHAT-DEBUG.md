@@ -37,7 +37,7 @@ grep "initial_bm_config" /tmp/bm_*.jsonl | jq -r '.event' | head -1
 Or construct from execution context:
 
 ```
-gs://prosocial-dev/runs/{PROJECT}/batch/session-{TIMESTAMP}-{ID}/
+gs://{bucket}/runs/{PROJECT}/batch/session-{TIMESTAMP}-{ID}/
 ```
 
 ## Config Audit
@@ -46,7 +46,7 @@ gs://prosocial-dev/runs/{PROJECT}/batch/session-{TIMESTAMP}-{ID}/
 
 ```bash
 # Get resolved config from GCS
-gsutil cat "gs://prosocial-dev/runs/TJA/batch/session-{ID}/initial_bm_config_*.json" | jq '.cfg | {
+gsutil cat "gs://{bucket}/runs/{PROJECT}/batch/session-{ID}/initial_bm_config_*.json" | jq '.cfg | {
   llms: .llms,
   limit: .run.limit,
   criteria: .run.pipeline.processors[0].variants.criteria
@@ -145,6 +145,6 @@ Before declaring a flow "worked":
 
 ## Related
 
-- `docs/bots/DEBUGGING.md` - Full debugging reference
+- `DEBUGGING.md` - Full legacy debugging reference (external `docs/bots/DEBUGGING.md` does not reside in this repository)
 - `buttermilk/debug/CLAUDE.md` - Trace analysis tools
 - `buttermilk/api/services/session_storage.py` - Session storage service (JSONL format)

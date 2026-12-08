@@ -120,16 +120,9 @@ Ratio: 0.04x (24.0x faster) ✅
 
 ## CI/CD Integration
 
-### GitHub Actions Workflow
+### CI Performance Benchmarks
 
-The `.github/workflows/performance-tests.yml` workflow:
-
-1. **Runs on**: PRs and pushes to main/dev
-1. **Downloads baseline**: From cache (if available)
-1. **Runs tests**: Compares against baseline
-1. **Uploads results**: As artifacts
-1. **Comments on PR**: If regressions detected
-1. **Fails build**: If regression > 10%
+No automated CI performance workflow is active on `dev`; run benchmarks locally via `uv run pytest tests/performance/`.
 
 ### Baseline Management
 
@@ -323,4 +316,4 @@ Results can be visualized using:
 
 - [Issue #284: Startup Optimization](https://github.com/qut-dmrc/buttermilk/issues/284)
 - [pytest-benchmark docs](https://pytest-benchmark.readthedocs.io/)
-- [Testing Philosophy](TESTING_PHILOSOPHY.md)
+- [Testing Rules](../rules/tests.md)

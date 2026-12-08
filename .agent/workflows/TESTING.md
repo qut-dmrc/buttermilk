@@ -45,7 +45,7 @@ def test_something():
 # ✅ DO THIS INSTEAD
 def test_something(real_bm):
     # Configuration already loaded properly
-    assert real_bm.config.model_name == "gemini-1.5-pro"
+    assert real_bm.config.model_name == "<model_id>"
 ```
 
 ### True End-to-End Testing
@@ -62,7 +62,7 @@ async def test_complete_pipeline(real_bm):
 
     # REAL processing
     chunks = [chunk async for chunk in SemanticSplitter(chunk_size=100).process(records[0])]
-    embedded = [emb async for emb in EmbeddingGenerator(model="text-embedding-004").process(chunks[0])]
+    embedded = [emb async for emb in EmbeddingGenerator(model="<embedding_model_id>").process(chunks[0])]
 
     # REAL ChromaDB storage (temp location)
     with tempfile.TemporaryDirectory() as tmpdir:

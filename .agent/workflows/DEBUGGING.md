@@ -6,7 +6,7 @@ This file contains Buttermilk-specific debugging tools and workflows.
 
 ## Context Management for LLM Debugging
 
-**CRITICAL for Claude/LLM agents**: Debugging generates large outputs that can overflow context.
+**CRITICAL for LLM coding agents**: Debugging generates large outputs that can overflow context.
 
 | What               | Location                                       | How to use                                                                               |
 | ------------------ | ---------------------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -40,9 +40,9 @@ uv run python -m buttermilk.debug.ws_debug_cli logs -n 50 -l ERROR
 
 ```bash
 # Start flow and capture messages
-uv run python -m buttermilk.debug.ws_debug_cli start trans \
-  --record betoota_snape_trans \
-  --criteria tja
+uv run python -m buttermilk.debug.ws_debug_cli start <flow_name> \
+  --record <record_id> \
+  --criteria <criteria>
 
 # Send manager response
 uv run python -m buttermilk.debug.ws_debug_cli send "approved"
@@ -103,9 +103,9 @@ uv run python -m buttermilk.debug.ws_debug_cli logs -n 50 -l ERROR
 **Start flow** (returns JSON with session_id and messages):
 
 ```bash
-uv run python -m buttermilk.debug.ws_debug_cli start trans \
-  --record betoota_snape_trans \
-  --criteria tja
+uv run python -m buttermilk.debug.ws_debug_cli start <flow_name> \
+  --record <record_id> \
+  --criteria <criteria>
 ```
 
 **Send message** to current session:
@@ -144,13 +144,13 @@ uv run python -m buttermilk.debug.ws_debug_cli clear-session
 
 **CRITICAL**: Flows require REAL data. Never use placeholder values.
 
-**Available flows**: `trans`, and others from `conf/flows/`
+**Available flows**: `<flow_name>` entries from `conf/flows/`
 
-**Valid criteria**: `tja`, `glaad`, and others from `conf/flows/criteria/`
+**Valid criteria**: `<criteria>` entries from `conf/flows/criteria/`
 
 **Record IDs MUST be real**:
 
-- ✅ `betoota_snape_trans`, `kerri_colby_children_transitioning`
+- ✅ `<valid_record_id_1>`, `<valid_record_id_2>`
 - ❌ `demo_record`, `test_record`, `placeholder`
 
 Check your data sources for valid record IDs. **Flows WILL NOT run with arbitrary parameters.**
@@ -161,8 +161,8 @@ Check your data sources for valid record IDs. **Flows WILL NOT run with arbitrar
 
 **Log file naming**: `bm_{project_name}_{execution_context_id}.jsonl`
 
-- `project_name`: The project using buttermilk (e.g., `buttermilk`, `llm_reliability_study`)
-- `execution_context_id`: Unique identifier like `exec-20251129T0615Z-YMqi-nicwin-nic`
+- `project_name`: The project using buttermilk (e.g., `buttermilk`, `<project>`)
+- `execution_context_id`: Unique identifier like `exec-<timestamp>-<id>`
 
 **Direct monitoring**:
 
@@ -194,12 +194,12 @@ cat /tmp/bm_*.jsonl | jq -r '[.timestamp, .level, .event] | @tsv'
 
 **Problem**: Log outputs are too verbose for analysis. **Solution**:
 
-### Step 1: Analyze (always start here)
+### Analyze Logs First
 
 ```bash
 # Get error summary - FIRST STEP for any debugging session
 uv run python -m buttermilk.debug.ws_debug_cli analyze \
-  --file /tmp/bm_llm_reliability_study_exec-20251129T0615Z-YMqi-nicwin-nic.jsonl
+  --file /tmp/bm_<project>_exec-<timestamp>-<id>.jsonl
 
 # Or analyze most recent log file
 uv run python -m buttermilk.debug.ws_debug_cli analyze
@@ -212,12 +212,12 @@ Returns:
 - Timeline (first/last timestamps)
 - Sample error messages
 
-### Step 2: Drill into specific logs
+### Drill into Specific Logs
 
 ```bash
 # View logs from any buttermilk JSONL file
 uv run python -m buttermilk.debug.ws_debug_cli logs -n 50 \
-  --file /tmp/bm_llm_reliability_study_exec-20251129T0615Z-YMqi-nicwin-nic.jsonl
+  --file /tmp/bm_<project>_exec-<timestamp>-<id>.jsonl
 
 # Filter to errors only
 uv run python -m buttermilk.debug.ws_debug_cli logs -n 100 -l ERROR \
@@ -294,10 +294,10 @@ client = NonInteractiveDebugClient(host="localhost", port=8000)
 
 # Start flow and wait
 result = await client.start_flow(
-    flow_name="trans",
+    flow_name="<flow_name>",
     query="Analyze this article",
-    record="betoota_snape_trans",
-    criteria="tja",
+    record="<record_id>",
+    criteria="<criteria>",
     wait_time=60,
 )
 

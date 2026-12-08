@@ -46,7 +46,9 @@ Buttermilk v2.0 drops legacy 0.x subsystems and compatibility layers:
 ```bash
 git clone https://github.com/qut-dmrc/buttermilk.git
 cd buttermilk
+# Outgoing 0.x `dev` branch:
 uv sync --extra dev
+# v2.0 (PEP 735 dependency groups): uv sync --locked --group dev
 uv run pytest -m "not slow and not endtoend and not demo"
 ```
 

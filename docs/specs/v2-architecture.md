@@ -29,7 +29,7 @@ flowchart LR
     Loader --> Runner["Stateless Observation Runner"]
     Config["pydantic-settings + models.yaml + OIDC/Env"] --> Runner
     MCP["MCP (2026-07-28) via pydantic-ai-slim[mcp] (e.g., zotero-mcp)"] -. "Tool calls" .-> Runner
-    Runner --> LLM["pydantic-ai-slim direct / model_request_batch + [vertex]/[azure] BatchProducer"]
+    Runner --> LLM["pydantic-ai-slim direct / model_request_batch + [vertex]/[azure]/[openrouter] BatchProducer"]
     Runner --> Local["[embed] (fastembed + chonkie)"]
     Runner --> COTS["Optional ObservationProducer (COTS/external)"]
     LLM --> Sink["ObservationSink (Local Parquet/DuckDB or [gcp] BigQuery/GCS)"]

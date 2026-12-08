@@ -14,7 +14,10 @@ Buttermilk uses [uv](https://github.com/astral-sh/uv) for dependency and environ
 ```bash
 git clone https://github.com/qut-dmrc/buttermilk.git
 cd buttermilk
+# Outgoing 0.x `dev` branch:
 uv sync --extra dev --upgrade
+# v2.0 (PEP 735 dependency groups):
+# uv sync --locked --group dev
 uv run pre-commit install
 ```
 
@@ -48,12 +51,12 @@ Two GitHub Actions stages review every PR to `dev`:
 1. **Lint and Tests** ([`lint.yml`](.github/workflows/lint.yml) and [`tests.yml`](.github/workflows/tests.yml)): ruff lint/format checks and pytest unit/integration suites.
 2. **PR Review Pipeline** ([`pr-pipeline.yml`](.github/workflows/pr-pipeline.yml)): automated review agents (Enforcer, QA, Pre-Admission Responder, and post-admission Mechanic) running across the PR review lifecycle.
 
-The Enforcer is a reusable workflow consumed from [`nicsuzor/academicOps`](https://github.com/nicsuzor/academicOps) (`agent-enforcer.yml`, currently pinned to `@main`). Its `workflow_call` contract (required inputs and secrets) must stay in sync with the caller in `pr-pipeline.yml`. **If the caller drifts from the contract, GitHub fails the entire PR Pipeline at startup (`startup_failure`), silently taking review agents down with it so PRs can merge without deep review.**
+The Enforcer check is a local reusable workflow ([`agent-enforcer.yml`](.github/workflows/agent-enforcer.yml)) invoked via `workflow_call` from `pr-pipeline.yml`. Its `workflow_call` contract (required inputs and secrets) must stay in sync with the caller in `pr-pipeline.yml`. **If the caller drifts from the contract, GitHub fails the entire PR Pipeline at startup (`startup_failure`), silently taking review agents down with it so PRs can merge without deep review.**
 
 Operational checks:
 
 - If review comments stop appearing on PRs, run `gh run list --workflow "PR Review Pipeline" --limit 10` and look for `startup_failure`.
-- Trigger review or inspect gates explicitly if checks fail (`gh workflow run "PR Review Pipeline"`).
+- Trigger checks or re-run failed review jobs via PR review/push events or individual workflow checks (`pr-pipeline.yml` triggers on `pull_request` events and has no `workflow_dispatch` input).
 
 ## Coding conventions
 

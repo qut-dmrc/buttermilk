@@ -13,7 +13,7 @@ Buttermilk aims to make it easy for HASS scholars to use AI tools in a way that 
 **Six documented patterns that MUST STOP**:
 
 1. **🔴 SECURITY**: NEVER commit real API keys (Vertex AI, Zotero, external APIs)
-2. **RUSH-TO-CODE**: Always explore before implementing (read `bots/docs/exploration-before-implementation.md`)
+2. **RUSH-TO-CODE**: Always explore before implementing (historical internal exploration guidance, not present in this repository)
 3. **STANDALONE VALIDATION**: No `python -c` testing, only pytest in `tests/`
 4. **TUNNEL VISION**: Don't break shared infrastructure (execution_context, llm_core, config)
 5. **DEFENSIVE CODING**: Fix root cause, don't add workarounds
@@ -21,7 +21,7 @@ Buttermilk aims to make it easy for HASS scholars to use AI tools in a way that 
 
 ## Exploration Before Implementation
 
-**MANDATORY**: Read `bots/docs/exploration-before-implementation.md` before implementing features.
+**MANDATORY**: Explore integration points thoroughly before implementing features (historical external exploration guide referenced in 0.x does not reside in this repository).
 
 **Pattern**:
 
@@ -41,7 +41,7 @@ Buttermilk aims to make it easy for HASS scholars to use AI tools in a way that 
 - `buttermilk/_core/bm_init.py` - Initialization
 - `tests/conftest.py` - Test fixtures
 
-**Before modifying**: Read `bots/docs/impact-analysis.md`.
+**Before modifying**: Perform full dependent impact analysis (external 0.x impact-analysis guide does not reside in this repository).
 
 **Impact Analysis Protocol**:
 
@@ -65,9 +65,9 @@ Buttermilk aims to make it easy for HASS scholars to use AI tools in a way that 
 
 ```python
 # ✅ Good - Hydra composable config
-# conf/flows/trans.yaml
+# conf/flows/<flow_name>.yaml
 defaults:
-  - /criteria: tja
+  - /criteria: <criteria>
 
 record_id: ${record_id}
 ```
