@@ -4,7 +4,7 @@
 
 **Buttermilk observes; projects evaluate.**
 
-Developed by and for [@QUT-DMRC](https://research.qut.edu.au/dmrc/) researchers, Buttermilk v2.0 is a stateless observation-capture library for humanities and social science (HASS) scholars, paired with in-repo `examples/study-starter/` workflows and reusable Copier snippets for institutional research-pipeline templates.
+Developed by and for [@QUT-DMRC](https://research.qut.edu.au/dmrc/) researchers, Buttermilk v2.0 is a stateless observation-capture library for humanities and social science (HASS) scholars, paired with a plain self-contained `examples/study-starter/` directory.
 
 > **Branch & Migration Note**: Buttermilk is undergoing a zero-backwards-compatibility v2.0 architecture transition. The authoritative target architecture and decisions live in [`docs/specs/`](docs/specs/README.md) and [`docs/adr/`](docs/adr/README.md), with the full cutover plan in [`docs/plans/v2-release-plan.md`](docs/plans/v2-release-plan.md). Python code under `buttermilk/` currently holds outgoing 0.x modules pending v2.0 implementation.
 
@@ -12,26 +12,27 @@ Developed by and for [@QUT-DMRC](https://research.qut.edu.au/dmrc/) researchers,
 
 Computational HASS research demands strict separation between **reproducible stimulus/response observation** and **domain-specific evaluation**:
 
-- **Buttermilk v2.0 owns observation capture**: stateless execution of LLM, embedding, and external predictor passes over immutable corpus records, emitting write-once schema-versioned `Observation` shards paired with an immutable `RunManifest`.
+- **Buttermilk v2.0 owns observation capture**: stateless async/streaming execution of LLM/omnimodal, external COTS moderation, and REST/GraphQL API passes over immutable corpus records, emitting append-only `.jsonl` / `.jsonl.gz` `Observation` envelopes (persisting untouched wire `raw_response` JSON) paired with an immutable `RunManifest`.
 - **Study repositories own evaluation**: domain corpora, dbt/SQL transformations, validity filtering, inter-rater reliability (IRR), statistical models, and scholarly manuscripts live inside each project repository.
 
 ## v2.0 Stack and Capabilities
 
-- **Model & Batch Execution**: `pydantic-ai-slim` (`pydantic_ai.direct` and `pydantic_ai.direct.model_request_batch` / `Model.batch_*` for OpenAI, Anthropic, and Gemini Developer APIs), plus thin official-SDK `BatchProducer` adapters for platforms PydanticAI batch excludes: Vertex AI multi-provider batch over `gs://` URIs (`[vertex]`/`[gcp]` via `google-genai`), Azure OpenAI batch (`[azure]` via `openai.AzureOpenAI`), and OpenRouter batch via OpenAI-compatible/optional HTTP adapter (`pydantic-ai-slim[openrouter]`).
-- **Optional Embeddings, Chunking & COTS Predictors**: `[embed]` extra (`fastembed` ONNX embeddings + `chonkie` deterministic chunking), plus a minimal optional `ObservationProducer` protocol for COTS or non-LLM classifiers (`[evals]`/`[ml-heavy]`).
-- **Config & Provenance**: `pydantic-settings`, runtime environment or OIDC Secret Manager injection (no disk-cached `models.json`), repo-local `models.yaml` aliases requiring explicit researcher parameters plus `hosting_provider` and `serving_region`, and `genai-prices` + `models-dev` metadata snapshotted into each `RunManifest`.
-- **Immutable Data Connectors**: Equal first-class local Parquet + DuckDB/Polars storage (`hf://` or Git/DVC versioning) and institutional `[gcp]` BigQuery/GCS sinks (`[warehouse]` `dlt` loaders), with zero hardcoded project defaults.
-- **Operational Observability**: `structlog` JSON logs and native `pydantic_ai` instrumentation (`Agent.instrument_all()` / `InstrumentationSettings`) emitting version-pinned OpenTelemetry GenAI operational spans (local JSONL default, optional `[telemetry]` Arize Phoenix or MLflow 3), strictly decoupled from primary `Observation` shards.
-- **Stateless Execution & External Tools**: Single-run and shard-step CLI/Python entrypoints (local `uv`, Cloud Run Jobs + Cloud Workflows, Hugging Face Jobs `hf jobs uv run`, optional external Prefect 3 Push Work Pools) plus `[mcp]` (`pydantic-ai-slim[mcp]`, MCP `2026-07-28`) client integration for external servers such as `zotero-mcp`.
+- **Unified Observable API Wrapper**: One generic `httpx` Observable API Wrapper (`ObservableWrapper`) across LLM/omnimodal endpoints, external COTS moderation APIs, and REST/GraphQL data sources, persisting `record_hashes[]` (SHA-256 after stripping configured `reference_fields`), request/template provenance hashes, untouched wire `raw_response` JSON, and explicit `status="error"` records. Optional structured JSON-schema validation and LLM usage/cost surfacing never strip or mutate `raw_response`.
+- **OpenRouter-Default LLM Adapter**: One thin OpenAI-compatible `httpx` adapter (`OpenAIAdapter`) defaulting `base_url` to OpenRouter (`https://openrouter.ai/api/v1`, overridable for direct OpenAI-compatible APIs or local `vLLM`/`Ollama`), supporting OpenRouter `provider`/`zdr` routing and deterministic single leading system-block prefix caching with Anthropic `cache_control` breakpoints. Batch APIs are deferred out of v2.0 (live async/streaming + 90% prefix caching first).
+- **Config & Provenance**: Python-first `buttermilk.collect(...)` entrypoint paired with one flat `$schema`-validated `buttermilk.yaml` (`extra="forbid"`, `${ENV_VAR}` interpolation, ephemeral env/OIDC secrets, zero disk secret caches) and an immutable `RunManifest`.
+- **Universal `fsspec` JSONL Storage & Optional `[dlt]`**: Core writes append-only `.jsonl` / `.jsonl.gz` envelopes via `fsspec` (`file://`, `s3://` + `endpoint_url` for S3/Cloudflare R2/B2/MinIO via `[s3]`, `gs://` via `[gcs]`, `az://`, `hf://`). Optional `[dlt]` (`raw_response` typed as `data_type="json"`) supports SQL warehouses and declarative `rest_api` pagination.
+- **Vendor-Neutral Observability**: Core depends only on `opentelemetry-api` + `structlog` JSON logging, exporting standard OTLP spans to any collector via optional `[otel]` and `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- **Stateless Execution & External Tools**: Live async/streaming execution via `buttermilk.collect(...)` and CLI entrypoints (local `uv`, Cloud Run Jobs + Cloud Workflows, `hf jobs uv run`, external Prefect 3 Push Work Pools), plus optional `[mcp]` for out-of-process MCP (`2026-07-28`) servers such as `zotero-mcp`.
 
-## Zero-Compatibility Cuts from 0.x
+## Zero-Compatibility Cuts and Deferrals from 0.x
 
-Buttermilk v2.0 drops legacy 0.x subsystems and compatibility layers:
+Buttermilk v2.0 drops legacy 0.x subsystems and excludes heavy or redundant stacks:
 
-- `litellm`, bespoke `ClientType` routing, built-in `toxicity/` classifiers, `imagegen`, and duplicated v1 YAML-mapping layers.
+- `litellm`, `pydantic-ai-slim`, `genai-prices`, `models-dev`, bespoke `ClientType` routing, vendor SDK matrices, and `BatchProducer` / Batch APIs (deferred out of v2.0).
+- Core `duckdb`, `polars`, `pyarrow`, `DVC`, hardcoded Parquet, and heavy extras (`[ml-heavy]`, `[evals]`, `[vertex]`, `[azure]`, `[duckdb]`, `[polars]`).
+- Built-in `toxicity/` classifiers, `imagegen`, `libs/zotero.py` (`pyzotero`), `selenium`, `gspread`, and `themoviedb`.
 - Continuous daemons (`Consumer` queues, `SessionManager`, `slackbot`, `recoveryrunner`), `frontend/chat` (`automod`), and A2A `Orchestrator`/`HostAgent`/`GroupchatProcessor` pub/sub buses.
-- Built-in Zotero coupling (`libs/zotero.py`, `rag_zotero`), `selenium`, and `gspread`.
-- Hydra YAML `_target_` runtime composition, disk-cached `models.json`, hardcoded cloud project defaults, `QualScore`/`LLMScorer` evaluation leaks, and `weave` stubs.
+- Hydra YAML `_target_` runtime composition, multi-file `study.yaml` + `models.yaml`, disk-cached `models.json`, hardcoded cloud project defaults, `QualScore`/`LLMScorer` evaluation leaks, `traceloop-sdk`, and `weave` stubs.
 
 ## Documentation
 

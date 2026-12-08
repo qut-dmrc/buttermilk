@@ -7,111 +7,108 @@
 
 ### Story: Political-Speech LLM Sweeps
 
-As a political communication researcher sweeping 100,000 parliamentary speeches across multiple candidate models and prompt variants, I want to estimate token costs on a dry run, smoke-test five records end to end, submit provider batch requests with guaranteed per-record attribution, and resume only failed or missing cells after transient errors, so that large sweeps stay within budget without Cartesian re-execution.
+As a political communication researcher sweeping 100,000 parliamentary speeches across multiple candidate models and prompt variants, I want to validate my config and `reference_fields` stripping on a `--dry-run`, smoke-test five records end to end, run live async/streaming requests with deterministic leading-system-block prefix caching, and resume only failed or missing cells after transient errors, so that large sweeps stay within budget without Cartesian re-execution.
 
 ### Story: Constitutional Feature Extraction
 
-As a legal scholar extracting structured constitutional clauses and rights citations from historical charters and judgments, I want deterministic document chunking (`chonkie` via `[embed]`), validated Pydantic structured outputs via `pydantic-ai-slim`, and write-once shards keyed to content hashes, so that downstream dbt models and legal analyses cite immutable observations with exact provenance.
+As a legal scholar extracting structured constitutional clauses and rights citations from historical charters and judgments, I want to call an OpenRouter-default OpenAI-compatible `httpx` adapter (`OpenAIAdapter`) with optional JSON-schema validation, persist untouched wire `raw_response` JSON alongside `record_hashes[]` in append-only `.jsonl.gz` files via `fsspec`, and load results into downstream dbt/SQL models via optional `[dlt]`, so that legal analyses cite immutable observations with exact provenance.
 
 ### Story: Reference-Labelled Blind Classification
 
-As a computational media researcher testing prompt sensitivity against human-annotated gold labels, I want the corpus loader to strip reference labels prior to `Record` construction while recording `record_hash`, `record_hashes[]`, and `manifest_id` on every prediction, so that prompt inputs remain uncontaminated and all agreement, validity, and statistical scoring run downstream in my study repository.
+As a computational media researcher testing prompt sensitivity against human-annotated gold labels, I want input preparation to strip configured `reference_fields` prior to call execution (failing loudly if forbidden keys leak) while recording `record_hashes[]` and `manifest_id` on every prediction, so that prompt inputs remain uncontaminated and all agreement, validity, and statistical scoring run downstream in my study repository.
 
-### Story: COTS and LLM Ensembles
+### Story: COTS and REST/GraphQL Ensembles
 
-As a content-moderation researcher comparing commercial moderation endpoints or local classifiers alongside foundation models, I want COTS predictors implemented behind a minimal `ObservationProducer` protocol emitting the same `Observation` schema as LLM calls, so that DuckDB/Polars or BigQuery queries and IRR models evaluate human coders, COTS APIs, and LLMs identically.
+As a content-moderation researcher comparing commercial moderation endpoints or external REST/GraphQL data sources alongside foundation models, I want every API call routed through the same generic `httpx` Observable API Wrapper (`ObservableWrapper`) emitting the same verbatim `raw_response` JSONL `Observation` envelope as LLM calls, so that downstream SQL/dbt queries and IRR models evaluate human coders, COTS APIs, and LLMs identically.
 
 ## System Boundary and Component Architecture
 
 ```mermaid
 flowchart LR
-    Corpus["Study Corpus (Git/DVC/hf:// or GCS)"] --> Loader["Corpus Loader (strips reference labels pre-Record)"]
-    Loader --> Runner["Stateless Observation Runner"]
-    Config["pydantic-settings + models.yaml + OIDC/Env"] --> Runner
-    MCP["MCP (2026-07-28) via pydantic-ai-slim[mcp] (e.g., zotero-mcp)"] -. "Tool calls" .-> Runner
-    Runner --> LLM["pydantic-ai-slim direct / model_request_batch + [vertex]/[azure]/[openrouter] BatchProducer"]
-    Runner --> Local["[embed] (fastembed + chonkie)"]
-    Runner --> COTS["Optional ObservationProducer (COTS/external)"]
-    LLM --> Sink["ObservationSink (Local Parquet/DuckDB or [gcp] BigQuery/GCS)"]
-    Local --> Sink
+    Corpus["Study Corpus (file://, s3://, gs://, hf://)"] --> Loader["Input Prep (strips reference_fields pre-call)"]
+    Loader --> Runner["Stateless Async/Streaming Runner (buttermilk.collect)"]
+    Config["buttermilk.yaml ($schema, extra=forbid) + Env/OIDC"] --> Runner
+    MCP["Optional [mcp] (2026-07-28, e.g., zotero-mcp)"] -. "Tool calls" .-> Runner
+    Runner --> Wrapper["Generic httpx ObservableWrapper"]
+    Wrapper --> LLM["OpenAIAdapter (OpenRouter default, prefix caching)"]
+    Wrapper --> COTS["COTS Moderation & REST/GraphQL APIs"]
+    LLM --> Sink["ObservationSink (fsspec JSONL / .jsonl.gz)"]
     COTS --> Sink
-    Runner --> OTel["structlog + Agent.instrument_all() OTel GenAI Spans"]
-    Sink --> Study["Study Repo (dbt, Validity Filters, IRR, Stats)"]
+    Runner --> OTel["structlog JSON + opentelemetry-api ([otel] OTLP)"]
+    Sink --> Study["Study Repo (optional [dlt], dbt, Validity, IRR, Stats)"]
 ```
 
 ### In Scope (Buttermilk v2.0)
 
-- Stateless sync and batch LLM observation capture:
-  - Direct OpenAI, Anthropic, and Gemini Developer calls and batch jobs via `pydantic_ai.direct` and `pydantic_ai.direct.model_request_batch` (`BatchRequest(custom_id=...)`) / `Model.batch_*`.
-  - Thin official-SDK `BatchProducer` adapters for platforms PydanticAI's batch API excludes: Vertex AI multi-provider batch over `gs://` URIs (`[vertex]`/`[gcp]` using `google-genai`), Azure OpenAI batch (`[azure]` using `openai.AzureOpenAI`), and OpenRouter batch via OpenAI-compatible/optional HTTP adapter (`pydantic-ai-slim[openrouter]`). PydanticAI batch excludes Vertex (`gs://` GCS JSONL jobs), Azure (deployment/endpoint `api_version` batches), and OpenRouter (non-standard/separate batch endpoint contracts), so those three routes use intentionally minimal `BatchProducer` adapters sharing Pydantic structured output validation rather than re-inventing custom model abstractions.
-- Optional `[embed]` ONNX local embeddings (`fastembed`) and deterministic chunking (`chonkie`), plus `pydantic_ai.Embedder` for API embeddings.
-- Minimal optional `ObservationProducer` protocol for COTS/non-LLM predictors (`[evals]`/`[ml-heavy]`).
-- Typed configuration via `pydantic-settings`, runtime env/OIDC secret injection, repo YAML model aliases (`hosting_provider`, `serving_region`, explicit researcher generation parameters, operational `concurrency`/`backoff` defaults), and immutable `RunManifest` snapshots enriched from `genai-prices` and `models-dev`.
-- Equal first-class storage sinks: local Parquet + DuckDB/Polars shards (`[hf]` `hf://` or Git/DVC versioning) and institutional BigQuery + GCS sinks (`[gcp]` / `[warehouse]` `dlt` connectors).
-- Operational diagnostics via `structlog` JSON and native `pydantic_ai` instrumentation (`Agent.instrument_all()` / `InstrumentationSettings`) emitting version-pinned OpenTelemetry GenAI semantic conventions (local JSONL default, optional `[telemetry]` Arize Phoenix or MLflow 3).
-- Out-of-process external tool access via `[mcp]` (`pydantic-ai-slim[mcp]`, MCP `2026-07-28`), plus in-repo `examples/study-starter/` workflows and reusable Copier snippets for institutional research-pipeline templates.
+- **Unified Generic `httpx` Observable API Wrapper (`ObservableWrapper`)**: One generic `httpx` wrapper across LLM/omnimodal endpoints, external COTS moderation APIs, and REST/GraphQL data sources, persisting `record_hashes[]` (SHA-256 after stripping `reference_fields`), request/template provenance hashes, untouched wire `raw_response` JSON, optional structured JSON-schema validation, optional LLM usage/cost surfacing, and explicit errors.
+- **OpenRouter-Default OpenAI-Compatible LLM Adapter (`OpenAIAdapter`)**: One thin OpenAI-compatible `httpx` adapter defaulting `base_url` to OpenRouter (`https://openrouter.ai/api/v1`, overridable for direct OpenAI-compatible APIs or local `vLLM`/`Ollama`), supporting OpenRouter `provider` and `zdr` routing and deterministic single leading system-block prefix caching with Anthropic `cache_control` breakpoints. Optional structured JSON-schema validation and usage/cost surfacing never strip or mutate `raw_response`.
+- **Live Async/Streaming First (Batch Deferred)**: v2.0 ships live async/streaming execution and 90% prefix caching; all asynchronous Batch APIs (`BatchProducer`, `batch_index`, `custom_id` batch bijection) are deferred out of v2.0.
+- **Python-First Entrypoint and Single Flat Config**: `buttermilk.collect(...)` paired with one flat `$schema`-validated `buttermilk.yaml` (`extra="forbid"`, `${ENV_VAR}` interpolation, ephemeral env/OIDC secrets, zero disk secret caches).
+- **Universal `fsspec` JSONL Storage & Optional `[dlt]`**: Core writes append-only `.jsonl` / `.jsonl.gz` observation envelopes and immutable `RunManifest` artifacts via `fsspec` (`file://`, `s3://` + `endpoint_url` for AWS S3/Cloudflare R2/B2/MinIO via `[s3]`, `gs://` via `[gcs]`, `az://`, `hf://`). Optional `[dlt]` (`raw_response` typed as `data_type="json"`) supports SQL warehouses and declarative `rest_api` pagination.
+- **Vendor-Neutral Observability**: Core depends only on `opentelemetry-api` + `structlog` JSON logging (`run_id`, `endpoint`, `record_id`, `record_hashes`), exporting standard OTLP spans to any collector via optional `[otel]` and `OTEL_EXPORTER_OTLP_ENDPOINT`.
+- **External Tools and Study Starter**: Optional `[mcp]` extra for out-of-process MCP (`2026-07-28`) servers (`stdio` or Streamable HTTP), plus a plain self-contained `examples/study-starter/` directory (no cross-repo Copier fragments).
 
-### Out of Scope (Zero-Compatibility Cuts from 0.x)
+### Out of Scope (Zero-Compatibility Cuts and Deferrals)
 
-- `litellm`, bespoke `ClientType` routing, `toxicity/` classifier suite, `imagegen`, and duplicated v1 YAML-mapping layers.
-- Continuous daemons (`Consumer` queue loops, `SessionManager`, `slackbot`, `recoveryrunner`, continuous API job workers).
-- Multi-agent pub/sub orchestration (`Orchestrator`, `GroupchatProcessor`, `HostAgent`, `StructuredLLMHostAgent`, `@message_handler` bus) and `frontend/chat` (`automod`).
-- Built-in Zotero sync (`libs/zotero.py`, `rag_zotero`), `selenium`, `gspread`, `themoviedb`, `Hydra`/`OmegaConf` composition, disk-cached `models.json`, hardcoded cloud defaults, `QualScore`/`LLMScorer`, and `weave` stubs.
+- `pydantic-ai-slim` (`TestModel`/`FunctionModel`, `Agent.instrument_all()`, `InstrumentationSettings`), `litellm`, `genai-prices`, `models-dev`, vendor SDK matrices (`google-genai`, `openai.AzureOpenAI`), and `ClientType` routing.
+- All Batch APIs (`BatchProducer`, `batch_index`, `custom_id` batch bijection) -- deferred out of v2.0.
+- Separate `llm`/`cots`/`embedding`/`batch` producer hierarchies, `toxicity/` classifier suite, and `imagegen`.
+- Core `duckdb`, `polars`, `pyarrow`, `DVC`, hardcoded Parquet, and heavy extras (`[ml-heavy]`, `[evals]`, `[vertex]`, `[azure]`, `[duckdb]`, `[polars]`).
+- Hydra/OmegaConf (`_target_`), multi-file `study.yaml` + `models.yaml`, disk-cached `models.json`, hardcoded cloud defaults, and cross-repo Copier fragments.
+- Continuous daemons (`Consumer`, `SessionManager`, `slackbot`, `recoveryrunner`), A2A pub/sub orchestration (`Orchestrator`, `HostAgent`, `GroupchatProcessor`), `frontend/chat` (`automod`), built-in `pyzotero`/`selenium`/`gspread`/`themoviedb`, `QualScore`/`LLMScorer`, `traceloop-sdk`, and `weave` stubs.
 
 ## Zero-Compat v2 Core Interfaces
 
 Interfaces below are declarative v2.0 contracts. Implementation replaces 0.x modules cleanly without compatibility wrappers for legacy `Agent`/`Orchestrator`/`LiteLLMWrapper` classes.
 
 ```python
-class ObservationProducer(Protocol):
-    """Minimal contract implemented by LLM, embedding, and optional COTS producers."""
+class ObservableWrapper(Protocol):
+    """Generic httpx observable API wrapper for LLM, COTS, and REST/GraphQL endpoints."""
 
-    producer_id: str
-    producer_kind: Literal["llm", "cots", "embedding"]
-    schema_version: str
-
-    async def observe(self, record: Record, manifest: RunManifest) -> Observation: ...
+    async def call(self, record: Record, manifest: RunManifest) -> Observation: ...
 
 
-class BatchProducer(ObservationProducer, Protocol):
-    """Contract for provider batch execution (model_request_batch or thin SDK adapters)."""
+class OpenAIAdapter(Protocol):
+    """Thin OpenAI-compatible httpx adapter defaulting base_url to OpenRouter."""
 
-    def build_request(self, record: Record, custom_id: str, manifest: RunManifest) -> BatchRequestItem: ...
-    def parse_response(self, response: BatchResponseItem, manifest: RunManifest) -> Observation: ...
+    base_url: str  # Default: "https://openrouter.ai/api/v1"
+
+    def build_payload(self, record: Record, manifest: RunManifest) -> dict[str, Any]: ...
+    def parse_observation(self, raw_response: dict[str, Any], record: Record, manifest: RunManifest) -> Observation: ...
 
 
 class ObservationSink(Protocol):
-    """Write-once sink validating schema_version before atomic shard commit."""
+    """Append-only fsspec JSONL sink validating schema_version before atomic write."""
 
     async def write_manifest(self, manifest: RunManifest) -> str: ...
-    async def write_batch_index(self, run_id: str, entries: Sequence[BatchIndexEntry]) -> str: ...
-    async def write_observations(self, observations: Sequence[Observation]) -> ShardRef: ...
+    async def write_observations(self, observations: Sequence[Observation]) -> str: ...
     async def existing_keys(self, query: BackfillKeyFilter) -> set[ObservationKey]: ...
 ```
 
 ### Parameter, Prefix-Caching, and Concurrency Contracts
 
-- **Researcher-Explicit Generation Parameters**: Methodology parameters (`temperature`, `max_tokens`, `top_p`, `seed`, prompt template, output schema) MUST be declared explicitly in study configuration or alias policy before run start and recorded in `RunManifest`. Buttermilk MUST NOT substitute silent numeric defaults at inference time.
-- **Prompt-Caching Static Prefix Ordering**: Prompt assembly MUST emit byte-identical static segments (`system instructions`, `codebook / criteria`, and `output JSON schema`) strictly BEFORE per-record variable turns/content so provider prefix caches (explicit `cache_control` breakpoints and implicit prefix matching) remain maximally valid across sweeps.
-- **Operational Concurrency and Backoff Profiles**: Unlike methodology parameters, rate-limit `concurrency` (`max_in_flight`) and retry `backoff` (`initial_delay_s`, `max_delay_s`, `max_attempts`) carry explicit per-provider operational defaults overridable in `models.yaml`/runtime settings and recorded in `RunManifest.execution_env`.
+- **Researcher-Explicit Generation Parameters**: Methodology parameters (`temperature`, `max_tokens`, `top_p`, `seed`, prompt template, output schema) MUST be declared explicitly in `buttermilk.collect(...)` or `buttermilk.yaml` before run start and recorded in `RunManifest`. Buttermilk MUST NOT invent hidden generation defaults.
+- **Prompt-Caching Static Prefix Ordering**: Prompt assembly MUST emit a single leading system block (static instructions, criteria/codebook, output schema) with Anthropic `cache_control` breakpoints deterministically before per-record variable turns so provider prefix caching hits reliably.
+- **Operational Concurrency and Backoff Profiles**: Rate-limit `concurrency` (`max_in_flight`) and retry `backoff` (`initial_delay_s`, `max_delay_s`, `max_attempts`) remain configurable operational policy recorded in `RunManifest`.
 
 ## Failure-Prevention Invariants
 
-1. **Unique `custom_id` Batch Attribution (Durable Index)**: Every batch request carries a unique deterministic `custom_id` binding `(run_id, record_id, record_hash, producer_id, prompt_hash, model_alias, repeat_idx)`. Before batch submission, the runner persists the full `custom_id -> identity tuple` mapping to the **durable study sink** (`manifests/batch_index_<run_id>.json` in local storage or GCS `[gcp]`), never ephemeral container disk. Batch ingestion asserts a 1:1 bijection against that durable index and halts before writing shards on duplicate or unrecognized IDs. Missing batch items emit explicit `status="error"` (`error_type="BatchMissingResponse"`) observations and abort with a non-zero exit unless `--allow-partial` is explicitly passed.
-2. **Fail-Loud Errors**: Schema validation errors, missing required configuration, failed serialization, or sink commit failures MUST raise immediately. Individual record inference/API failures MUST emit an explicit error `Observation` (`status="error"`, error type, error message, raw payload reference) rather than silently dropping records or coercing null predictions.
-3. **Targeted Backfills Without Cartesian Multiplication**: Re-run planning computes a NULL-safe anti-join over `(record_id, record_hash, producer_id, COALESCE(prompt_hash, ''), model_alias, repeat_idx)` against existing valid (`status="ok"`) observations in the target store. Only missing or failed cells execute; adding one model or recovering N failed items never triggers `N_records x N_models x N_prompts x N_repeats`.
-4. **Smoke-First Dry-Run Gates**: Every sweep CLI/runner exposes `--dry-run` (validates aliases, schemas, anti-join backfill count, and estimated `genai-prices` / `models-dev` token cost with zero network calls) and `--smoke N` (executes `N` records end-to-end and verifies `Observation` + `RunManifest` persistence before full submission).
-5. **Versioned Observation Schemas**: Every `Observation` and `RunManifest` carries explicit SemVer `schema_version`. Sinks validate schema conformance at write time and refuse unversioned payloads or incompatible major versions.
+- **Verbatim `raw_response` and Non-Mutating Validation**: Every `Observation` envelope persists the untouched wire JSON (`raw_response`). Optional structured JSON-schema validation and LLM usage/cost surfacing NEVER strip or mutate `raw_response`.
+- **Blind Reference Isolation**: Input preparation MUST strip configured `reference_fields` prior to call execution and record `record_hashes[]` (SHA-256 of stripped stimulus inputs). Outbound payload assembly MUST fail loudly if any forbidden reference key leaks.
+- **Fail-Loud Errors**: Invalid config (`extra="forbid"`), unresolved `${ENV_VAR}` placeholders, missing secrets, schema mismatches, or sink write failures MUST raise immediately. Per-item API/inference errors MUST be recorded explicitly as `status="error"` observations with diagnostic `error_type` and `error_message` (never coerced to null outputs).
+- **Targeted Backfills Without Cartesian Multiplication**: Re-run planning computes a NULL-safe anti-join over `(record_id, record_hash, endpoint_id, COALESCE(prompt_hash, ''), model_alias, repeat_idx)` against existing valid (`status="ok"`) observations in the target `.jsonl` / `.jsonl.gz` store. Only missing or failed cells execute.
+- **Dry-Run and Smoke Gates**: Every sweep entrypoint exposes `--dry-run` (validates `buttermilk.yaml`, `${ENV_VAR}` resolution, `reference_fields` stripping, prefix ordering, and backfill count with zero network calls) and `--smoke N` (executes `N` records end-to-end and verifies `Observation` + `RunManifest` persistence before full submission).
+- **Versioned Observation Envelopes**: Every `Observation` and `RunManifest` carries explicit SemVer `schema_version`. Sinks validate schema conformance before writing and refuse unversioned payloads or incompatible major versions.
 
 ## Observability vs. Research Data Boundary
 
-- **Research Store (Immutable)**: `Observation` shards (Parquet/BigQuery) + `RunManifest` JSON records + durable batch indices are primary scholarly evidence. Write failures abort the run.
-- **Operational Telemetry (Ephemeral/Diagnostic)**: `structlog` JSON logs and native `pydantic_ai` instrumentation (`Agent.instrument_all()` / `InstrumentationSettings`) emit version-pinned OpenTelemetry GenAI semantic-convention spans capturing latency, HTTP retries, rate-limit waits, and batch polling states into local JSONL (default) or optional `[telemetry]` Arize Phoenix / MLflow 3 collectors. Disabling telemetry sinks MUST NOT alter `Observation` content, and trace spans MUST NOT serve as the dataset of record.
+- **Research Store (Append-Only)**: `.jsonl` / `.jsonl.gz` `Observation` envelopes + immutable `RunManifest` JSON artifacts written via `fsspec` are primary scholarly evidence. Write failures abort the run.
+- **Operational Telemetry (Vendor-Neutral)**: `structlog` JSON logs (`run_id`, `endpoint`, `record_id`, `record_hashes`) and `opentelemetry-api` spans (exported over OTLP when optional `[otel]` and `OTEL_EXPORTER_OTLP_ENDPOINT` are configured) capture operational diagnostics. Disabling telemetry MUST NOT alter `Observation` content, and trace spans MUST NOT serve as the dataset of record.
 
 ## Verifiable Acceptance Criteria
 
-1. **Lean Core Dependency Isolation**: Core v2 `pyproject.toml` excludes `litellm`, `hydra-core`, `omegaconf`, `pyzotero`, `fastapi`, `slack-bolt`, `torch`, `transformers`, `dlt`, `fastembed`, `chonkie`, `mcp`, and `traceloop-sdk`.
-2. **Dry-Run Pre-Flight**: Running `--dry-run` on a multi-model sweep outputs exact uncompleted cell counts and cost bounds from snapshotted `genai-prices` / `models-dev` metadata while making zero external API calls.
-3. **Batch Attribution Integrity**: Injecting a duplicate, unknown, or missing `custom_id` into batch ingestion causes immediate validation failure (or explicit `BatchMissingResponse` error rows + non-zero exit when missing without `--allow-partial`) with zero corrupted Parquet/BigQuery writes.
-4. **Backfill Idempotency**: Re-running an already-completed sweep executes zero model calls; deleting 2 observations and switching 1 to `status="error"` executes exactly those 3 cells on backfill.
-5. **Blind Reference Isolation & Prefix Stability**: Corpus ingestion strips gold-label columns before `Record` construction, raising immediately if forbidden reference keys appear; prompt serialization places static system/codebook/schema content strictly before per-record variable turns.
+- **Lean Core Dependency Isolation**: Core v2 `pyproject.toml` excludes `pydantic-ai-slim`, `litellm`, `genai-prices`, `models-dev`, `duckdb`, `polars`, `pyarrow`, `dlt`, `hydra-core`, `omegaconf`, `pyzotero`, `fastapi`, `slack-bolt`, `torch`, `transformers`, and `traceloop-sdk`.
+- **Dry-Run Pre-Flight**: Running `--dry-run` validates `buttermilk.yaml` (`extra="forbid"`), resolves `${ENV_VAR}` placeholders, strips `reference_fields`, verifies prefix ordering, and exits `0` with zero outbound network calls.
+- **Verbatim `raw_response` Persistence**: Append-only `.jsonl` / `.jsonl.gz` envelopes persist untouched wire JSON `raw_response` (unmodified by optional schema validation or usage/cost surfacing) alongside an immutable `RunManifest` containing zero secret material.
+- **Backfill Idempotency**: Re-running an already-completed sweep executes zero API calls; removing 2 observations or switching 1 to `status="error"` executes only those cells on backfill without mutating existing `.jsonl` / `.jsonl.gz` files.
+- **Blind Reference Isolation & Prefix Stability**: Input preparation strips configured `reference_fields` before call execution, failing loudly if forbidden keys leak; prompt serialization places the single leading system block (`cache_control`) strictly before per-record variable turns.

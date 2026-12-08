@@ -1,6 +1,6 @@
 # Documentation Index
 
-Verified file map for agents working in the `buttermilk` repository. `.agent/rules/` defines the authoritative v2.0 doctrine; `docs/specs/`, `docs/adr/`, and `docs/plans/v2-release-plan.md` are queued for alignment with this updated `.agent/` v2.0 doctrine, and `.py` modules under `buttermilk/` are outgoing 0.x code unless noted otherwise.
+Verified file map for agents working in the `buttermilk` repository. `.agent/rules/` defines the authoritative v2.0 doctrine, synchronized with `README.md`, `docs/specs/`, `docs/adr/`, and `docs/plans/v2-release-plan.md`; `.py` modules under `buttermilk/` are outgoing 0.x code unless noted otherwise.
 
 ## Agent Doctrine
 
@@ -16,9 +16,9 @@ Verified file map for agents working in the `buttermilk` repository. `.agent/rul
 
 - `README.md`: v2.0 positioning ("Buttermilk observes; projects evaluate") and scope cuts.
 - `docs/README.md`: Documentation index.
-- `docs/specs/README.md`: Technical specs (`v2-architecture.md`, `observation-and-manifest-schema.md`, `connectors-and-study-template.md`) -- queued for alignment with the updated `.agent/` v2.0 doctrine.
-- `docs/adr/README.md`: MADRs `0001` through `0006` -- queued for alignment with the updated `.agent/` v2.0 doctrine.
-- `docs/plans/v2-release-plan.md`: v2.0 cut matrix and release plan -- queued for alignment with the updated `.agent/` v2.0 doctrine.
+- `docs/specs/README.md`: Technical specs (`v2-architecture.md`, `observation-and-manifest-schema.md`, `connectors-and-study-template.md`).
+- `docs/adr/README.md`: MADRs `0001` through `0006`.
+- `docs/plans/v2-release-plan.md`: v2.0 cut matrix, probe matrix, and release plan.
 - `CONTRIBUTING.md`: `uv` setup, markers, GPL-3.0-or-later SPDX rule, release workflow.
 - `pyproject.toml`: Dependencies, pytest markers, `ruff`, `mypy`, and entry-point config.
 

@@ -1,27 +1,27 @@
-# Replace LiteLLM and Bespoke Wrappers with pydantic-ai-slim and ObservationProducer
+# Unify Observation Calls in a Generic httpx Observable API Wrapper with an OpenRouter-Default Adapter
 
 ## Context and Problem Statement
 
-Buttermilk v1 routed interactive LLM calls through `litellm` while preserving separate direct SDK paths across batch managers, Vertex context caching, embeddings, image generation, and twenty-plus toxicity/moderation subclasses. Following two 2026 `litellm` PyPI supply-chain compromises, recurring provider/schema translation bugs, and heavy transitive ML dependencies (`torch`, `transformers`, `boto3`, Azure moderation SDKs), how should v2.0 execute LLM calls, batch requests, embeddings, and non-LLM classifiers?
+Buttermilk v1 routed interactive LLM calls through `litellm` while preserving separate direct SDK paths across batch managers, Vertex context caching, embeddings, image generation, and twenty-plus toxicity/moderation subclasses. An interim v2 draft proposed `pydantic-ai-slim`, `genai-prices`, `models-dev`, and vendor-specific `BatchProducer` adapters, which still preserved a multi-SDK matrix and batch bijection complexity before live async/streaming and prefix caching were proven. How should v2.0 execute LLM, COTS, and data API calls?
 
 ## Considered Options
 
-- Keep `litellm` as the central router alongside v1 batch, toxicity, and image generation wrappers.
-- Standardize on `pydantic-ai-slim` (`pydantic_ai.direct` and `pydantic_ai.direct.model_request_batch` / `Model.batch_*` for OpenAI, Anthropic, and Gemini Developer APIs), paired with thin official-SDK `BatchProducer` adapters for platforms PydanticAI batch excludes (Vertex AI multi-provider batch over `gs://` via `google-genai`, Azure batch via `openai.AzureOpenAI`, and OpenRouter batch via OpenAI-compatible/optional HTTP adapter), optional `[embed]` (`fastembed` + `chonkie`), and a minimal `ObservationProducer` protocol for COTS predictors.
-- Maintain custom raw `httpx` REST wrappers for every model provider inside Buttermilk.
+- Keep `litellm` or `pydantic-ai-slim` with vendor SDK matrices and provider-specific `BatchProducer` hierarchies.
+- Unify all external API calls (LLM/omnimodal endpoints, external COTS moderation APIs, and REST/GraphQL data sources) behind one generic `httpx` Observable API Wrapper (`ObservableWrapper`) and one thin OpenAI-compatible `httpx` LLM adapter (`OpenAIAdapter`) defaulting `base_url` to OpenRouter (`https://openrouter.ai/api/v1`, overridable for direct OpenAI-compatible APIs or local `vLLM`/`Ollama`), deferring all Batch APIs out of v2.0 in favor of live async/streaming and 90% prefix caching.
+- Maintain separate bespoke wrapper hierarchies for `llm`, `cots`, `embedding`, and `batch` producers.
 
 ## Decision Outcome
 
-Chosen option: "Standardize on `pydantic-ai-slim` (`pydantic_ai.direct.model_request_batch`), thin official-SDK `BatchProducer` adapters where PydanticAI batch lacks coverage, optional `[embed]`, and `ObservationProducer`", because removing `litellm` eliminates supply-chain exposure while sharing typed Pydantic output validation across sync and batch paths, and thin official-SDK batch adapters handle Vertex AI (`gs://`), Azure deployments, and OpenRouter without re-inventing v1 wrapper layers.
+Chosen option: "Unify all external API calls behind one generic `httpx` Observable API Wrapper and one thin OpenRouter-default OpenAI-compatible `httpx` adapter, deferring Batch APIs out of v2.0", because one `httpx` wrapper eliminates supply-chain and SDK-matrix bloat, preserves untouched wire `raw_response` JSON by default, supports OpenRouter `provider`/`zdr` routing and deterministic single leading system-block prefix caching with Anthropic `cache_control` breakpoints, and ships live async/streaming + prefix caching first without premature batch-bijection machinery.
 
 ### Consequences
 
-- Good, because `litellm`, `toxicity/`, `imagegen`, and duplicated v1 `batch/` YAML-mapping layers are removed cleanly.
-- Good, because `fastembed` and `chonkie` move to an optional `[embed]` extra, keeping `torch`, `transformers`, and ONNX runtimes out of core installs when using remote APIs.
-- Good, because `hosting_provider` and `serving_region` remain explicit across direct (`[openai]`, `[anthropic]`, `[google]`), `[openrouter]`, `[vertex]`, and `[azure]` extras.
-- Bad, because PydanticAI's batch API excludes Vertex AI (`gs://` GCS JSONL jobs), Azure OpenAI (`AzureOpenAI` deployment/endpoint `api_version` batches), and OpenRouter, requiring three intentionally thin `BatchProducer` adapters maintained under optional extras.
-- Bad, because researchers using COTS moderation APIs or local ML weights must implement lightweight optional `ObservationProducer` adapters (`[evals]` / `[ml-heavy]`).
+- Good, because `litellm`, `pydantic-ai-slim` (`TestModel`/`FunctionModel`), `genai-prices`, `models-dev`, `toxicity/`, `imagegen`, and separate `llm`/`cots`/`embedding`/`batch` producer hierarchies are removed cleanly.
+- Good, because researchers can target OpenRouter (`https://openrouter.ai/api/v1`), direct OpenAI-compatible endpoints, or local `vLLM`/`Ollama` servers through one adapter without vendor SDK extras (`[openai]`, `[anthropic]`, `[google]`, `[openrouter]`, `[vertex]`, `[azure]`).
+- Good, because optional structured JSON-schema validation and LLM usage/cost surfacing run alongside the wrapper without ever stripping or mutating `raw_response`.
+- Bad, because asynchronous provider Batch APIs (`BatchProducer`, `batch_index`, `custom_id` batch bijection) are deferred out of v2.0; high-volume sweeps use live async/streaming concurrency with prefix caching.
 
 ## History
 
 - Superseded v1 position: v1 migrated online agents from a `ClientType` enum to `LiteLLMWrapper` (`litellm`), while leaving direct `google.genai`, `openai`, `vertexai`, `huggingface_hub`, `replicate`, `boto3`, and `azure` SDK callers scattered across `batch/`, `toxicity/`, `imagegen.py`, and `embeddings.py`.
+- Superseded early v2 draft: proposed `pydantic-ai-slim` (`pydantic_ai.direct` and `model_request_batch`), thin official-SDK `BatchProducer` adapters for `[vertex]`/`[azure]`/`[openrouter]`, `[embed]` (`fastembed` + `chonkie`), and `ObservationProducer` hierarchies.
