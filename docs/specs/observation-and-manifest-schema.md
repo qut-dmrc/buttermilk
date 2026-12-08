@@ -13,32 +13,32 @@ Every observation emitted by Buttermilk v2.0 must be self-describing, append-onl
 
 Records represent immutable corpus items supplied by a study repository. Input preparation MUST strip any configured `reference_fields` BEFORE constructing outbound payloads or calling external APIs.
 
-| Field                | Type                       | Required | Constraints / Notes                                                                                    |
-| -------------------- | -------------------------- | -------- | ------------------------------------------------------------------------------------------------------ |
-| `record_id`          | `str`                      | Yes      | Stable study-assigned identifier; non-empty                                                            |
-| `record_hash`        | `str`                      | Yes      | SHA-256 hex digest of canonical serialized stripped record                                             |
-| `record_hashes`      | `list[RecordHashEntry]`    | Yes      | Non-empty list (`{part_id, content_type, sha256}`) of stripped stimulus inputs for tamper verification |
-| `content`            | `str \| list[ContentPart]` | Yes      | Normalized text and/or typed multimodal parts (`text`, `image_ref`, `chunk_offset`)                    |
-| `source_uri`         | `str \| None`              | No       | Originating corpus URI (e.g., `file://`, `s3://`, `gs://`, `az://`, `hf://`)                           |
-| `metadata`           | `dict[str, Any]`           | Yes      | Non-label corpus metadata (date, jurisdiction, speaker, chunk index)                                   |
-| `reference_excluded` | `bool`                     | Yes      | Always `true`; preparation fails loudly if configured `reference_fields` leak into outbound payloads   |
+| Field                | Type                       | Required | Constraints / Notes                                                                                                      |
+| -------------------- | -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `record_id`          | `str`                      | Yes      | Stable study-assigned identifier; non-empty                                                                              |
+| `record_hash`        | `str`                      | Yes      | SHA-256 hex digest of canonical serialized stripped record (auto-derived in Python `Record(record_id=..., content=...)`) |
+| `record_hashes`      | `list[RecordHashEntry]`    | Yes      | Non-empty list (`{part_id, content_type, sha256}`) of stripped stimulus inputs (auto-derived if omitted in Python)       |
+| `content`            | `str \| list[ContentPart]` | Yes      | Normalized text and/or typed multimodal parts (`text`, `image_ref`, `chunk_offset`)                                      |
+| `source_uri`         | `str \| None`              | No       | Originating corpus URI (e.g., `file://`, `s3://`, `gs://`, `az://`, `hf://`)                                             |
+| `metadata`           | `dict[str, Any]`           | Yes      | Non-label corpus metadata (date, jurisdiction, speaker, chunk index); defaults to `{}` in programmatic `Record(...)`     |
+| `reference_excluded` | `bool`                     | Yes      | Always `true` (default `True` in programmatic `Record(...)`); fails loudly if configured `reference_fields` leak         |
 
 ### `RunManifest` (Immutable Execution Header)
 
 Written once to the durable `fsspec` sink (`manifests/manifest_<manifest_id>.json`) before executing `--smoke` or full sweeps.
 
-| Field                | Type                            | Required | Constraints / Notes                                                                                                                                  |
-| -------------------- | ------------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `schema_version`     | `str`                           | Yes      | SemVer (`"2.0.0"`)                                                                                                                                   |
-| `manifest_id`        | `str`                           | Yes      | Deterministic UUIDv7 or content-addressed ID                                                                                                         |
-| `run_id`             | `str`                           | Yes      | Unique execution identifier linking all emitted observations                                                                                         |
-| `created_at`         | `datetime`                      | Yes      | UTC ISO-8601 timestamp                                                                                                                               |
-| `buttermilk_version` | `str`                           | Yes      | Installed `buttermilk` package version                                                                                                               |
-| `study_git_sha`      | `str`                           | Yes      | Study repository HEAD commit (or explicit dirty flag)                                                                                                |
-| `uv_lock_hash`       | `str`                           | Yes      | SHA-256 of study `uv.lock`                                                                                                                           |
-| `endpoints`          | `dict[str, ResolvedEndpoint]`   | Yes      | Map of alias to `{adapter, base_url, model_or_path, openrouter_provider, openrouter_zdr, explicit_generation_params, reference_fields, config_hash}` |
-| `request_provenance` | `dict[str, ProvenanceSnapshot]` | Yes      | Request/template ID, SHA-256 of static leading system block + user template, and optional output JSON schema hash                                    |
-| `execution_env`      | `ExecutionEnvMetadata`          | Yes      | Runner type (`local`, `cloud_run_job`, `hf_job`, `prefect_push`), operational `concurrency`/`backoff` policy, Python version, OS, CLI flags          |
+| Field                | Type                            | Required | Constraints / Notes                                                                                                                                                           |
+| -------------------- | ------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema_version`     | `str`                           | Yes      | SemVer (`"2.0.0"`)                                                                                                                                                            |
+| `manifest_id`        | `str`                           | Yes      | Deterministic UUIDv7 or content-addressed ID                                                                                                                                  |
+| `run_id`             | `str`                           | Yes      | Unique execution identifier linking all emitted observations                                                                                                                  |
+| `created_at`         | `datetime`                      | Yes      | UTC ISO-8601 timestamp                                                                                                                                                        |
+| `buttermilk_version` | `str`                           | Yes      | Installed `buttermilk` package version                                                                                                                                        |
+| `study_git_sha`      | `str`                           | Yes      | Study repository HEAD commit (or explicit dirty flag)                                                                                                                         |
+| `uv_lock_hash`       | `str`                           | Yes      | SHA-256 of study `uv.lock`                                                                                                                                                    |
+| `endpoints`          | `dict[str, ResolvedEndpoint]`   | Yes      | Map of endpoint ID to `{endpoint_kind, adapter, base_url, model_or_path, openrouter_provider, explicit_generation_params, reference_fields, operational_policy, config_hash}` |
+| `request_provenance` | `dict[str, ProvenanceSnapshot]` | Yes      | Request/template ID, SHA-256 of static leading system block + user template, and optional output JSON schema hash                                                             |
+| `execution_env`      | `ExecutionEnvMetadata`          | Yes      | Runner type (`local`, `cloud_run_job`, `hf_job`, `prefect_push`), operational `concurrency`/`backoff` policy, Python version, OS, CLI flags                                   |
 
 **No Secret Leakage**: `RunManifest` records `base_url`, model/endpoint identifiers, and OpenRouter `provider`/`zdr` routing ONLY -- never API keys, bearer tokens, or `${ENV_VAR}` secret values.
 
@@ -55,11 +55,11 @@ Persisted as append-only `.jsonl` / `.jsonl.gz` envelopes via `fsspec` (`observa
 | `record_id`         | `str`                                        | Yes         | Primary or deterministic composite identifier (`record_a` or sorted paired ID key)                                                                  |
 | `record_hash`       | `str`                                        | Yes         | SHA-256 of canonical stripped record, or SHA-256 of sorted `(record_id, record_hash)` pairs for paired comparisons                                  |
 | `record_hashes`     | `list[ObservationRecordRef]`                 | Yes         | Ordered/role-tagged list (`{record_id, record_hash, role}`); length `1` for single-record and `>= 2` for paired/multi-record comparisons            |
-| `endpoint_id`       | `str`                                        | Yes         | Configured endpoint/adapter identifier (e.g., `openrouter_openai`, `cots:<name>`, `rest:<name>`)                                                    |
+| `endpoint_id`       | `str`                                        | Yes         | Configured endpoint ID (`ep.id` in YAML or `http_endpoint` `endpoint_id`)                                                                           |
 | `endpoint_kind`     | `Literal["llm", "cots", "rest"]`             | Yes         | Discriminator for downstream staging                                                                                                                |
-| `model_alias`       | `str`                                        | Yes         | Study-configured alias (`flagship`, `mid-tier`, `fast`, or COTS/REST endpoint alias)                                                                |
+| `model_alias`       | `str`                                        | Yes         | Study-configured logical alias (`ep.id`, explicit `model_alias`, or COTS/REST endpoint ID)                                                          |
 | `provider_model_id` | `str`                                        | Yes         | Concrete model/endpoint identifier or API version                                                                                                   |
-| `request_hash`      | `str \| None`                                | Conditional | SHA-256 of rendered request/template + schema for `"llm"` or criteria-bearing `"cots"`; `None` for fixed-endpoint REST calls                        |
+| `request_hash`      | `str \| None`                                | Conditional | SHA-256 of rendered request/template + schema for `"llm"` or criteria-bearing `"cots"`/`"rest"` calls; `None` for fixed COTS/REST endpoints         |
 | `repeat_idx`        | `int`                                        | Yes         | Non-negative repetition index (`>= 0`)                                                                                                              |
 | `attempt`           | `int`                                        | Yes         | Attempt counter (`>= 1`)                                                                                                                            |
 | `status`            | `Literal["ok", "error"]`                     | Yes         | Strict binary completion state                                                                                                                      |

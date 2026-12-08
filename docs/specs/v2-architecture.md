@@ -68,30 +68,6 @@ class ObservableWrapper(Protocol):
     async def call(self, record: Record, manifest: RunManifest) -> Observation: ...
 
 
-def http_endpoint(
-    fn: Callable[[Record, httpx.AsyncClient], Awaitable[dict[str, Any]]],
-    *,
-    endpoint_id: str | None = None,
-    model_alias: str | None = None,
-    headers: dict[str, str] | None = None,
-    reference_fields: Sequence[str] = (),
-    concurrency: int | None = None,
-    backoff: BackoffConfig | None = None,
-) -> ObservableWrapper: ...
-
-
-async def collect(
-    config: str | Path | CollectConfig | None = None,
-    *,
-    records: Iterable[Record] | None = None,
-    endpoints: Sequence[EndpointConfig | ObservableWrapper] | None = None,
-    backfill: bool = True,
-    dry_run: bool = False,
-    smoke: int | None = None,
-    **overrides: Any,
-) -> CollectResult: ...
-
-
 class OpenAIAdapter(Protocol):
     """Thin OpenAI-compatible httpx adapter defaulting base_url to OpenRouter."""
 
