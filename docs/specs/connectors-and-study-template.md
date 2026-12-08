@@ -12,45 +12,14 @@
 - **No Disk Secret Caching**: API keys and service tokens enter strictly at runtime via `${ENV_VAR}` (`os.environ`) or OIDC-authenticated ephemeral tokens kept in memory -- NEVER cached to `~/.cache/buttermilk/models/models.json` or any file on disk.
 - **No Hardcoded Cloud Defaults**: Core configuration contains zero project-specific cloud project IDs, bucket names, dataset IDs, or secret names.
 
-### Flat `buttermilk.yaml` Collaborator Schema
+### Flat `buttermilk.yaml` and `buttermilk.collect(...)` Design Invariants
 
-Each study repository keeps one flat `buttermilk.yaml` alongside `buttermilk.collect(...)` calls:
+Study repositories configure sweeps either directly in Python via `buttermilk.collect(...)` or through one flat `$schema`-validated `buttermilk.yaml` (`extra="forbid"`, targeting the published schema on `dev` once finalized):
 
-```yaml
-# yaml-language-server: $schema=https://raw.githubusercontent.com/qut-dmrc/buttermilk/main/schemas/buttermilk.schema.json
-endpoint:
-  adapter: openai
-  base_url: https://openrouter.ai/api/v1
-  api_key: ${OPENROUTER_API_KEY}
-  model: openai/gpt-4o-mini
-  provider:
-    order: ["openai"]
-    zdr: true
-  temperature: 0.0
-  max_tokens: 1024
-  top_p: 1.0
-  seed: 42
-  concurrency: 20
-  backoff:
-    initial_delay_s: 1.0
-    max_delay_s: 60.0
-    max_attempts: 5
-
-input:
-  source: file://./corpus/records.jsonl
-  reference_fields: ["gold_label", "annotator_id"]
-
-prompt:
-  system_file: ./prompts/system_codebook.md
-  cache_control: true
-
-output:
-  sink: file://./observations/
-  compression: gzip
-```
-
-- **Methodological parameters (`temperature`, `max_tokens`, `top_p`, `seed`)**: Researcher-explicit; omitting required parameters triggers pre-flight validation failure.
-- **OpenRouter-default adapter**: `base_url` defaults to `https://openrouter.ai/api/v1` and can be overridden for direct OpenAI-compatible APIs or local `vLLM`/`Ollama` endpoints.
+- **Flat, strict validation**: Unknown keys, unresolved `${ENV_VAR}` placeholders, and missing required parameters fail loudly at pre-flight (`extra="forbid"`).
+- **Multi-endpoint and matrix sweeps**: Configuration supports multiple named endpoints (`endpoint_id`, `model_alias`) across OpenRouter-default `OpenAIAdapter` (`base_url="https://openrouter.ai/api/v1"`, overridable for direct OpenAI-compatible APIs or local `vLLM`/`Ollama`, with optional OpenRouter `provider`/`zdr` routing), COTS moderation APIs, and REST/GraphQL endpoints matching `RunManifest.endpoints`.
+- **Researcher-explicit parameters**: Generation parameters (`temperature`, `max_tokens`, `top_p`, `seed`) are declared explicitly by the researcher; operational `concurrency` and `backoff` remain configurable and recorded in `RunManifest`.
+- **Blind reference isolation and prefix caching**: `reference_fields` are declared for pre-call stripping (`record_hashes[]`), and static leading system-block `cache_control` ordering is enforced deterministically before per-record variable turns.
 
 ### Collaborator Quickstart (Env and OIDC)
 
