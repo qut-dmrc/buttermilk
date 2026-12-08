@@ -59,13 +59,37 @@ flowchart LR
 
 ## Zero-Compat v2 Core Interfaces
 
-Interfaces below are declarative v2.0 contracts. Implementation replaces 0.x modules cleanly without compatibility wrappers for legacy `Agent`/`Orchestrator`/`LiteLLMWrapper` classes.
+Interfaces below are declarative v2.0 contracts. Implementation replaces 0.x modules cleanly without compatibility wrappers for legacy `Agent`/`Orchestrator`/`LiteLLMWrapper` classes. Full `CollectConfig` model schemas and `collect(...)` / `http_endpoint(...)` / `load_records(...)` signatures live in [`connectors-and-study-template.md`](connectors-and-study-template.md).
 
 ```python
 class ObservableWrapper(Protocol):
     """Generic httpx observable API wrapper for LLM, COTS, and REST/GraphQL endpoints."""
 
     async def call(self, record: Record, manifest: RunManifest) -> Observation: ...
+
+
+def http_endpoint(
+    fn: Callable[[Record, httpx.AsyncClient], Awaitable[dict[str, Any]]],
+    *,
+    endpoint_id: str | None = None,
+    model_alias: str | None = None,
+    headers: dict[str, str] | None = None,
+    reference_fields: Sequence[str] = (),
+    concurrency: int | None = None,
+    backoff: BackoffConfig | None = None,
+) -> ObservableWrapper: ...
+
+
+async def collect(
+    config: str | Path | CollectConfig | None = None,
+    *,
+    records: Iterable[Record] | None = None,
+    endpoints: Sequence[EndpointConfig | ObservableWrapper] | None = None,
+    backfill: bool = True,
+    dry_run: bool = False,
+    smoke: int | None = None,
+    **overrides: Any,
+) -> CollectResult: ...
 
 
 class OpenAIAdapter(Protocol):
