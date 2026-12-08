@@ -2,24 +2,24 @@
 
 ## Core Philosophy: Boundary Mocks and Deterministic Fakes
 
-Test real internal transformation, manifest, schema, and backfill logic directly. Never mock internal `buttermilk.*` modules or business logic.
+Test real internal wrapper, config, hashing, manifest, and JSONL sink logic directly. Never mock internal `buttermilk.*` modules or business logic.
 
 - **Allowed mocks/fakes**:
-  - `pydantic_ai.models.test.TestModel` and `FunctionModel` for deterministic LLM and agent response testing.
-  - System-boundary fakes for HTTP/network transport, GCS/BigQuery clients (`[gcp]`), OIDC/Secret Manager lookups, subprocess/MCP transport (`[mcp]`), filesystem (`tmp_path`), clock/timestamps, and environment variables (`monkeypatch`).
+  - `httpx.MockTransport` for deterministic HTTP, OpenRouter/OpenAI-compatible LLM, COTS API, and REST/GraphQL response testing.
+  - System-boundary fakes for `fsspec` filesystems (`tmp_path` or in-memory FS), OIDC/environment lookups (`monkeypatch`), subprocess/MCP transport (`[mcp]`), OTLP exporters (`[otel]`), and clock/timestamps.
 - **Disallowed**:
   - Live API or live database calls in standard unit/PR test suites.
-  - Legacy 0.x real-infrastructure fixtures (`real_bm`, `real_conf`) or Zotero test workarounds (`ZOTERO_LIBRARY_ID`).
-  - Hardcoded concrete model names inside test helpers; use generic study alias placeholders (`coder_primary`, `embed_default`).
+  - `pydantic_ai` `TestModel`/`FunctionModel`, legacy 0.x real-infrastructure fixtures (`real_bm`, `real_conf`), or Zotero test workarounds (`ZOTERO_LIBRARY_ID`).
+  - Hardcoded concrete model names inside test helpers; use generic alias placeholders (`flagship`, `mid-tier`, `fast`, `model_alias`).
 
 ## Required v2.0 Test Coverage
 
-- **Dry-run pre-flight**: Verify `--dry-run` resolves `models.yaml` aliases, validates explicit generation parameters, estimates cost bounds from `genai-prices` / `models-dev`, and exits `0` with zero outbound network calls.
-- **Schema and manifest invariants**: Verify `Record` (`reference_excluded=True`, pre-construction gold-label stripping), `RunManifest` (`hosting_provider`, `serving_region`, zero secret material), and `Observation` cross-field constraints (`status="ok"` vs `status="error"`, `embedding` vs `output_json`).
-- **Batch `custom_id` bijection and missing-item strictness**: Test that duplicates and unrecognized `custom_id` responses abort ingestion before writing shards, and missing responses emit `BatchMissingResponse` error rows and fail loudly unless `--allow-partial` is set.
-- **Write-once Parquet and NULL-safe backfills**: Verify prior `part-*.parquet` files stay byte-identical across retries and `COALESCE(prompt_hash, '')` anti-joins handle `fastembed` (`prompt_hash=None`) and `cots` cells without Cartesian multiplication.
-- **Prompt-caching static prefix order**: Verify system instructions, criteria/codebook, and output JSON schema serialize deterministically before per-record variable turns.
+- **Dry-run pre-flight**: Verify `--dry-run` validates `buttermilk.yaml` (`extra="forbid"`), resolves `${ENV_VAR}` placeholders and `buttermilk.collect(...)` settings, strips `reference_fields`, and exits `0` with zero outbound network calls.
+- **`reference_fields` stripping and `record_hashes[]`**: Verify configured `reference_fields` are stripped prior to call execution and `record_hashes[]` plus request/template provenance hashes are recorded accurately on each observation.
+- **Verbatim `raw_response` JSONL persistence**: Verify append-only `.jsonl` / `.jsonl.gz` envelopes persist the untouched wire JSON `raw_response` (never stripped or mutated by optional JSON-schema validation or usage/cost surfacing) alongside an immutable `RunManifest` containing zero secret material.
+- **Prefix-clean `cache_control` ordering**: Verify the single leading system block (instructions, criteria/codebook, output schema) with Anthropic `cache_control` breakpoints serializes deterministically before per-record variable turns.
+- **Loud error accounting**: Verify invalid config, missing secrets, schema mismatches, and sink failures raise immediately, while per-item HTTP/API errors are recorded explicitly as `status="error"` observations with diagnostic `error_type` and `error_message` (never coerced to empty/success outputs).
 
 ## Execution
 
-Run tests with `uv run pytest` using `pytest-anyio` (never `pytest-asyncio`). See `docs/specs/` for verifiable acceptance criteria.
+Run tests with `uv run pytest` using `pytest-anyio` (never `pytest-asyncio`).

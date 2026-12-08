@@ -6,22 +6,22 @@ Read `.agents/INDEX.md` before exploring the repository. If a documented path is
 
 ## Core Thesis and Transition State
 
-**Buttermilk observes; projects evaluate.** Target v2.0 architecture is governed by `docs/specs/README.md`, `docs/adr/README.md`, and `docs/plans/v2-release-plan.md`. While `buttermilk/` still holds 0.x modules during transition, write new specs, designs, and v2 plans exclusively for the v2.0 target boundary without legacy compatibility wrappers.
+**Buttermilk observes; projects evaluate.** Target v2.0 architecture is governed by `.agent/rules/` (`techstack.md`, `config.md`, `STYLE.md`, `tests.md`) while `docs/specs/`, `docs/adr/`, and `docs/plans/v2-release-plan.md` are queued for alignment. While `buttermilk/` still holds 0.x modules during transition, write new specs, designs, and v2 code exclusively for the v2.0 target boundary without legacy compatibility wrappers.
 
 ## Fail-Loud and Immutability Rules
 
 Research integrity requires explicit failures and uncorrupted observation records:
 
-- Raise errors immediately on invalid config, missing secrets, schema mismatches, duplicate/unmatched/missing batch `custom_id` values (unless `--allow-partial` is explicitly requested), or sink write failures.
-- Keep write-once `Observation` and `RunManifest` artifacts strictly separated from operational `structlog` / OpenTelemetry GenAI spans (`Agent.instrument_all()` / `InstrumentationSettings`).
-- Strip reference labels prior to `Record` construction, coerce zero failed responses to null outputs, and never overwrite existing Parquet shards during backfills.
+- Raise errors immediately on invalid config (`extra="forbid"`), missing secrets, schema mismatches, or sink write failures.
+- Keep append-only `.jsonl` / `.jsonl.gz` observation envelopes (persisting untouched wire `raw_response` JSON) and immutable `RunManifest` artifacts strictly separated from operational `structlog` JSON logs and `opentelemetry-api` OTLP spans.
+- Strip configured `reference_fields` prior to call execution and record input stimulus SHA-256 hashes (`record_hashes[]`), coerce zero failed responses to null outputs, and never mutate or overwrite persisted observation records.
 
 ## Methodology Belongs to the Researcher
 
-Model selection, prompt templates, and generation parameters (`temperature`, `max_tokens`, `top_p`, `seed`) are methodological choices. Require explicit researcher specification in study `models.yaml` and record resolved settings (`hosting_provider`, `serving_region`, prompt hashes, operational concurrency/backoff) in `RunManifest`; never invent hidden generation defaults.
+Model selection, prompt templates, and generation parameters (`temperature`, `max_tokens`, `top_p`, `seed`) are methodological choices. Require explicit researcher specification in `buttermilk.collect(...)` or `buttermilk.yaml` and record resolved settings (endpoint/adapter, OpenRouter `provider`/`zdr` routing, request/template provenance hashes, operational concurrency/backoff) in `RunManifest`; never invent hidden generation defaults.
 
 ## Testing and Dependency Discipline
 
 - Manage Python (`>=3.11` target) environments with `uv` (`uv sync --locked --group dev`).
-- Use `pydantic_ai` `TestModel`/`FunctionModel` and boundary-only mocks (network, cloud SDKs, filesystem, clock, env vars); never mock internal `buttermilk` logic.
+- Use `httpx.MockTransport` and boundary-only mocks (network, `fsspec` storage, OIDC/env, subprocess/MCP, clock); never mock internal `buttermilk` logic.
 - Follow `.agent/rules/config.md`, `.agent/rules/techstack.md`, `.agent/rules/STYLE.md`, and `.agent/rules/tests.md`.
