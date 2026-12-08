@@ -10,6 +10,7 @@ Authoritative architectural decisions and v2.0 technical specifications for Butt
   - [`observation-and-manifest-schema.md`](specs/observation-and-manifest-schema.md) — `Record`, `RunManifest`, `Observation`, `custom_id` attribution, and schema versioning.
   - [`connectors-and-study-template.md`](specs/connectors-and-study-template.md) — `pydantic-settings`, `dlt`/DuckDB/Polars Parquet storage, serverless runners, MCP (`2026-07-28`), and Copier study template.
 - **[`docs/adr/README.md`](adr/README.md)** — MADR architectural decision records (`0001`–`0006`).
+- **[`docs/plans/v2-release-plan.md`](plans/v2-release-plan.md)** — Zero-backwards-compatibility v2.0 release plan, cut matrix, probes, and phases.
 - **[`CONTRIBUTING.md`](../CONTRIBUTING.md)** — Development workflow (`uv`), test markers, coding conventions, and release process.
 
 ## Archival 0.x Design Context

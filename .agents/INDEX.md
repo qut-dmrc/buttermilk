@@ -18,6 +18,7 @@ Verified file map for agents working in the `buttermilk` repository. Read author
 - `docs/README.md` — Documentation index.
 - `docs/specs/README.md` — Technical specs: `v2-architecture.md`, `observation-and-manifest-schema.md`, `connectors-and-study-template.md`.
 - `docs/adr/README.md` — MADRs `0001` through `0006`.
+- `docs/plans/v2-release-plan.md` — Full zero-backwards-compatibility v2.0 cut matrix, validation probes, and phased release plan.
 - `CONTRIBUTING.md` — `uv` setup, markers, GPL-3.0-or-later SPDX rule, release workflow.
 - `pyproject.toml` — Dependencies, pytest markers, `ruff`, `mypy`, and entry-point config.
 
