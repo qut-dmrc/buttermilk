@@ -6,7 +6,7 @@ Read `.agents/INDEX.md` before exploring the repository. If a documented path is
 
 ## Core Thesis and Transition State
 
-**Buttermilk observes; projects evaluate.** Target v2.0 architecture is governed by `.agent/rules/` (`techstack.md`, `config.md`, `STYLE.md`, `tests.md`) while `docs/specs/`, `docs/adr/`, and `docs/plans/v2-release-plan.md` are queued for alignment. While `buttermilk/` still holds 0.x modules during transition, write new specs, designs, and v2 code exclusively for the v2.0 target boundary without legacy compatibility wrappers.
+**Buttermilk observes; projects evaluate.** Target v2.0 architecture is governed by `.agent/rules/` (`techstack.md`, `config.md`, `STYLE.md`, `tests.md`), `docs/specs/`, `docs/adr/`, and `docs/plans/v2-release-plan.md`. While `buttermilk/` still holds 0.x modules during transition, write new specs, designs, and v2 code exclusively for the v2.0 target boundary without legacy compatibility wrappers.
 
 ## Fail-Loud and Immutability Rules
 

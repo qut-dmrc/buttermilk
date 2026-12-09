@@ -41,7 +41,7 @@ flowchart LR
 ### In Scope (Buttermilk v2.0)
 
 - **Unified Generic `httpx` Observable API Wrapper (`ObservableWrapper`)**: One generic `httpx` wrapper across LLM/omnimodal endpoints, external COTS moderation APIs, and REST/GraphQL data sources, persisting `record_hashes[]` (SHA-256 after stripping `reference_fields`), request/template provenance hashes, untouched wire `raw_response` JSON, optional structured JSON-schema validation, optional LLM usage/cost surfacing, and explicit errors.
-- **OpenRouter-Default OpenAI-Compatible LLM Adapter (`OpenAIAdapter`)**: One thin OpenAI-compatible `httpx` adapter defaulting `base_url` to OpenRouter (`https://openrouter.ai/api/v1`, overridable for direct OpenAI-compatible APIs or local `vLLM`/`Ollama`), supporting OpenRouter `provider` and `zdr` routing and deterministic single leading system-block prefix caching with Anthropic `cache_control` breakpoints. Optional structured JSON-schema validation and usage/cost surfacing never strip or mutate `raw_response`.
+- **OpenRouter-Default OpenAI-Compatible LLM Adapter (`OpenAIAdapter`)**: One thin OpenAI-compatible `httpx` adapter defaulting `base_url` to OpenRouter (`https://openrouter.ai/api/v1`, overridable for direct OpenAI-compatible APIs or local `vLLM`/`Ollama`), emitting OpenRouter `provider` and `zdr` routing strictly when `base_url` targets OpenRouter and gating Anthropic `cache_control` breakpoints by model/route capability and token floor. Optional structured JSON-schema validation and usage/cost surfacing never strip or mutate `raw_response`.
 - **Live Async/Streaming First (Batch Deferred)**: v2.0 ships live async/streaming execution and 90% prefix caching; all asynchronous Batch APIs (`BatchProducer`, `batch_index`, `custom_id` batch bijection) are deferred out of v2.0.
 - **Python-First Entrypoint and Single Flat Config**: `buttermilk.collect(...)` paired with one flat `$schema`-validated `buttermilk.yaml` (`extra="forbid"`, `${ENV_VAR}` interpolation, ephemeral env/OIDC secrets, zero disk secret caches).
 - **Universal `fsspec` JSONL Storage & Optional `[dlt]`**: Core writes append-only `.jsonl` / `.jsonl.gz` observation envelopes and immutable `RunManifest` artifacts via `fsspec` (`file://`, `s3://` + `endpoint_url` for AWS S3/Cloudflare R2/B2/MinIO via `[s3]`, `gs://` via `[gcs]`, `az://`, `hf://`). Optional `[dlt]` (`raw_response` typed as `data_type="json"`) supports SQL warehouses and declarative `rest_api` pagination.
@@ -63,7 +63,7 @@ Interfaces below are declarative v2.0 contracts. Implementation replaces 0.x mod
 
 ```python
 class ObservableWrapper(Protocol):
-    """Generic httpx observable API wrapper for LLM, COTS, and REST/GraphQL endpoints."""
+    """Generic httpx observable API wrapper constructing Observation once (including HTTPStatusError raw_response capture)."""
 
     async def call(self, record: Record, manifest: RunManifest) -> Observation: ...
 
@@ -74,7 +74,7 @@ class OpenAIAdapter(Protocol):
     base_url: str  # Default: "https://openrouter.ai/api/v1"
 
     def build_payload(self, record: Record, manifest: RunManifest) -> dict[str, Any]: ...
-    def parse_observation(self, raw_response: dict[str, Any], record: Record, manifest: RunManifest) -> Observation: ...
+    def parse_response(self, raw_response: dict[str, Any]) -> ParsedResponse: ...
 
 
 class ObservationSink(Protocol):
@@ -88,7 +88,7 @@ class ObservationSink(Protocol):
 ### Parameter, Prefix-Caching, and Concurrency Contracts
 
 - **Researcher-Explicit Generation Parameters**: Methodology parameters (`temperature`, `max_tokens`, `top_p`, `seed`, prompt template, output schema) MUST be declared explicitly in `buttermilk.collect(...)` or `buttermilk.yaml` before run start and recorded in `RunManifest`. Buttermilk MUST NOT invent hidden generation defaults.
-- **Prompt-Caching Static Prefix Ordering**: Prompt assembly MUST emit a single leading system block (static instructions, criteria/codebook, output schema) with Anthropic `cache_control` breakpoints deterministically before per-record variable turns so provider prefix caching hits reliably.
+- **Prompt-Caching Static Prefix Ordering & Wire Gating**: Prompt assembly MUST emit a single leading system block (`system_prompt`, `criteria` rubric(s), `output_schema`) ahead of per-record variable turns, either concatenating all `criteria` rubrics once into the shared leading system block while `{{ criterion }}` selects the active rubric in the user turn or scheduling sweeps in **prefix-major execution ordering (`endpoint -> criterion -> prompt -> record -> repeat`)**. `OpenAIAdapter` MUST emit OpenRouter `provider` routing ONLY for OpenRouter `base_url` and gate Anthropic `cache_control` breakpoints by model/route capability plus token floor so direct OpenAI-compatible or local `vLLM`/`Ollama` servers never reject unknown wire fields.
 - **Operational Concurrency and Backoff Profiles**: Rate-limit `concurrency` (`max_in_flight`) and retry `backoff` (`initial_delay_s`, `max_delay_s`, `max_attempts`) remain configurable operational policy recorded in `RunManifest`.
 
 ## Failure-Prevention Invariants
