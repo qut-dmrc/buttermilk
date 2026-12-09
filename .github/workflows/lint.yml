@@ -57,21 +57,21 @@ jobs:
         id: lint-initial
         continue-on-error: true
         timeout-minutes: 2
-        run: uv run ruff check --output-format=github
+        run: uv run --no-sync ruff check --output-format=github
 
       - name: Ruff format check (initial)
         id: format-initial
         continue-on-error: true
         timeout-minutes: 2
-        run: uv run ruff format --check
+        run: uv run --no-sync ruff format --check
 
       # Autofix and push if any check found problems (PRs and workflow_dispatch)
       - name: Autofix lint and formatting
         if: github.event_name != 'push' && (steps.lint-initial.outcome == 'failure' || steps.format-initial.outcome == 'failure')
         timeout-minutes: 3
         run: |
-          uv run ruff check --fix || true
-          uv run ruff format
+          uv run --no-sync ruff check --fix || true
+          uv run --no-sync ruff format
 
       - name: Commit and push fixes
         id: commit
@@ -94,9 +94,9 @@ jobs:
       - name: Ruff lint (final)
         if: steps.lint-initial.outcome == 'failure'
         timeout-minutes: 2
-        run: uv run ruff check --output-format=github
+        run: uv run --no-sync ruff check --output-format=github
 
       - name: Ruff format check (final)
         if: steps.format-initial.outcome == 'failure'
         timeout-minutes: 2
-        run: uv run ruff format --check
+        run: uv run --no-sync ruff format --check
