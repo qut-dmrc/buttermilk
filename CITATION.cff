@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "buttermilk: opinionated AI/data tools for HASS scholars"
+title: "buttermilk: stateless observation capture for HASS research"
 message: "If you use buttermilk in academic work, please cite it as below."
 type: software
 authors:
@@ -10,12 +10,10 @@ authors:
 repository-code: "https://github.com/qut-dmrc/buttermilk"
 url: "https://github.com/qut-dmrc/buttermilk"
 abstract: >-
-  Buttermilk is a Python framework that helps humanities and social
-  sciences (HASS) scholars use generative AI, machine learning, and
-  computational methods in a way that is understandable, traceable,
-  and reproducible. It provides opinionated flows, agents, pipelines,
-  and observability infrastructure for culture-first computational
-  research.
+  Buttermilk is a Python library that helps humanities and social sciences
+  (HASS) scholars run reproducible LLM, COTS, and API observation sweeps
+  with immutable manifests, stripped reference fields, and append-only
+  verbatim JSONL records.
 keywords:
   - research
   - humanities
@@ -25,4 +23,4 @@ keywords:
   - reproducibility
   - computational-social-science
 license: GPL-3.0-or-later
-version: 0.0.27
+version: 2.0.0-alpha
