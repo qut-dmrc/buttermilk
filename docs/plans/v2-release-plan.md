@@ -1,6 +1,6 @@
 # Buttermilk v2.0 Zero-Backwards-Compatibility Release Plan
 
-- **Status**: Phases 0-2 Implementation (Phase 0 frozen on `legacy/0.x` at `3f91166c`; offline probes recorded; Phases 1-2 in progress on v2 branch; response-divergence / synthesis recipe cut)
+- **Status**: Phases 0-2 Complete through Gate 2 (`legacy/0.x` frozen at `3f91166c`; offline probes recorded; Phases 1-2 implemented and verified offline)
 - **Baseline Audited**: `dev` (`3f91166c`, tag `v0.0.61`) and v2.0 architectural baseline (`.agent/rules/*`, `docs/specs/*`, `docs/adr/0001` through `0006`)
 - **Thesis**: **Buttermilk observes; projects evaluate.**
 

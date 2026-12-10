@@ -9,6 +9,12 @@ import pytest
 
 
 @pytest.fixture
+def anyio_backend() -> str:
+    """Run pytest-anyio async tests on asyncio."""
+    return "asyncio"
+
+
+@pytest.fixture
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point HOME at tmp_path so tests assert zero ~/.cache writes cleanly."""
     monkeypatch.setenv("HOME", str(tmp_path))
