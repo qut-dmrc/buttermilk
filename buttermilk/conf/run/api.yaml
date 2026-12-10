@@ -1,8 +1,0 @@
-#@package _global_
-
-run:
-  mode: api
-  human_in_loop: false
-  flows: {}
-project_name: bm_api
-job: flows

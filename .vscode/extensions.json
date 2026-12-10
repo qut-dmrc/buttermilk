@@ -3,11 +3,7 @@
     "redhat.vscode-yaml",
     "charliermarsh.ruff",
     "ms-python.debugpy",
-    "ms-python.vscode-pylance",
-    "ms-python.mypy-type-checker",
-    "ms-toolsai.jupyter",
-    "eamodio.gitlens",
-    "github.copilot",
-    "anthropic.claude-code"
+    "ms-python.python",
+    "ms-python.mypy-type-checker"
   ]
 }

@@ -20,7 +20,7 @@ Across all configuration fields, `${ENV_VAR}` interpolation is **strictly single
 
 ### Python-First Entrypoint (`buttermilk.collect`)
 
-When a study outgrows a homogeneous LLM matrix sweep (non-OpenAI-compatible COTS classifiers, custom REST/GraphQL endpoints, multi-step critique/reconcile passes, conditional synthesis on divergent items, or targeted non-Cartesian backfills), the researcher calls `buttermilk.collect(...)` and `buttermilk.http_endpoint(...)` directly in Python:
+When a study outgrows a homogeneous LLM matrix sweep (non-OpenAI-compatible COTS classifiers, custom REST/GraphQL endpoints, sequential chained passes, or targeted non-Cartesian backfills), the researcher calls `buttermilk.collect(...)` and `buttermilk.http_endpoint(...)` directly in Python:
 
 ```python
 async def collect(
@@ -221,11 +221,11 @@ endpoints:
   - { id: fast, kind: llm, model: google/gemini-2.5-flash }
 ```
 
-Multi-step critique or reconciliation passes chain in Python by calling `await buttermilk.collect(...)` once for initial judging, reading `res.read_observations(all_existing=True)` to build stripped follow-up `Record` inputs (never re-attaching `ground_truth`), and calling `await buttermilk.collect(...)` a second time with a critique/reconcile template and `repeats=1`.
+Sequential multi-step passes chain in Python by calling `await buttermilk.collect(...)` once for initial observation, reading `res.read_observations(all_existing=True)` to build stripped follow-up `Record` inputs (never re-attaching `ground_truth`), and calling `await buttermilk.collect(...)` a second time with a follow-up template and `repeats=1`.
 
-#### Archetype: Dual-Path Content Moderation & Divergence Ensemble
+#### Archetype: Hybrid LLM and COTS Content Moderation
 
-Declarative `buttermilk.yaml` configures the 3-judge LLM ensemble (`repeats: 10`, `temperature: 0.7`, `output_schema: prompts/power_judgment.schema.json`, stripping `[label, profile_bio, author_history]`) in 13 lines of YAML:
+Declarative `buttermilk.yaml` configures the 3-model LLM sweep (`repeats: 10`, `temperature: 0.7`, `output_schema: prompts/power_judgment.schema.json`, stripping `[label, profile_bio, author_history]`) in 13 lines of YAML:
 
 ```yaml
 # yaml-language-server: $schema=https://raw.githubusercontent.com/qut-dmrc/buttermilk/dev/schemas/buttermilk.schema.json
@@ -261,26 +261,6 @@ async def run_cots() -> None:
     p_ep = buttermilk.http_endpoint(perspective, endpoint_kind="cots", headers={"X-Goog-Api-Key": "${PERSPECTIVE_API_KEY}"}, repeats=1)
     o_ep = buttermilk.http_endpoint(openai_mod, endpoint_kind="cots", headers={"Authorization": "Bearer ${OPENAI_API_KEY}"}, repeats=1)
     await buttermilk.collect("buttermilk.yaml", endpoints=[p_ep, o_ep])
-```
-
-Conditional `SYNTH` meta-synthesis reads all existing observations via `res.read_observations(all_existing=True)`, deduplicates latest `ok` cells per `(record_id, endpoint_id, repeat_idx)`, compares the discrete structured judgment field (`label`) rather than raw prose, preserves stripped `recs[k].content`, and writes synthesis outputs to `sink="observations/synth/"` in 15 lines of Python:
-
-```python
-import buttermilk
-
-
-async def run_synth() -> None:
-    cfg = buttermilk.load_config("buttermilk.yaml")
-    recs = {r.record_id: r for r in buttermilk.load_records(cfg.corpus, reference_fields=cfg.reference_fields)}
-    ok = [o for o in (await buttermilk.collect(cfg)).read_observations(all_existing=True) if o.endpoint_kind == "llm" and o.status == "ok"]
-    latest = {(o.record_id, o.endpoint_id, o.repeat_idx): o for o in ok}
-    by_id: dict[str, set[str]] = {}
-    for o in latest.values():
-        by_id.setdefault(o.record_id, set()).add(str((o.parsed_output or {}).get("label", "")))
-    div = [buttermilk.Record(record_id=k, content=f"{recs[k].content}\n{sorted(v)}") for k, v in by_id.items() if len(v) > 1]
-    if div:
-        ep = [buttermilk.LLMEndpoint(id="synth", model="anthropic/claude-sonnet-4")]
-        await buttermilk.collect(cfg, records=div, endpoints=ep, prompts=["prompts/synth.j2"], sink="observations/synth/", repeats=1)
 ```
 
 #### Archetype: Political-Speech Multi-Template Sweep & Targeted Backfill
@@ -408,7 +388,7 @@ examples/study-starter/
 
 - **Draft 2020-12 JSON Schema & Strict Keys**: `CollectConfig.model_json_schema()` plus `"$schema"` injection emits a valid Draft 2020-12 `schemas/buttermilk.schema.json` with `"additionalProperties": false` on root and all object `$defs` (`LLMEndpoint`, `CorpusConfig`, `SinkConfig`, `GenerationParams`, `BackoffConfig`, `OpenRouterProviderConfig`, `MCPServerConfig`); unknown keys fail both JSON Schema validation and `CollectConfig` (`extra="forbid"`).
 - **Strict `${ENV_VAR}` & LLM Parameter Enforcement**: Unresolved `${ENV_VAR}` placeholders, default/expression syntax (`${VAR:-default}`, `${{ ... }}`), and `LLMEndpoint` entries lacking top-level or endpoint-level `GenerationParams` (`temperature`, `max_tokens`) fail loudly before any API call (after Python override merging and only for active endpoints/sinks).
-- **COTS/REST `http_endpoint` Isolation**: Sweeps pairing `buttermilk.yaml` `LLMEndpoint` ensembles with `buttermilk.http_endpoint(..., endpoint_kind="cots" | "rest")` wrappers execute each COTS/REST wrapper strictly per `(record, repeat)` with per-endpoint `repeats`/`concurrency`/`backoff` overrides without multiplying over LLM `prompts` or `criteria` (`Observation.request_hash = None`, `Observation.criterion = None`).
+- **COTS/REST `http_endpoint` Isolation**: Sweeps pairing `buttermilk.yaml` `LLMEndpoint` lists with `buttermilk.http_endpoint(..., endpoint_kind="cots" | "rest")` wrappers execute each COTS/REST wrapper strictly per `(record, repeat)` with per-endpoint `repeats`/`concurrency`/`backoff` overrides without multiplying over LLM `prompts` or `criteria` (`Observation.request_hash = None`, `Observation.criterion = None`).
 - **Zero Secret Persistence**: Running sweeps with env or OIDC credentials creates zero files under `~/.cache/buttermilk/models/` and writes zero secret values into `RunManifest` or `Observation` outputs.
 - **Storage Parity**: Running the same study starter against `file://`, `[s3]` (`s3://` + `endpoint_url`), and `[gcs]` (`gs://`) produces identical `Observation` JSONL envelopes and `RunManifest` records differing only in storage URIs.
 - **MCP Isolation**: Removing Zotero credentials or `[mcp]` does not prevent `buttermilk` installation or core unit tests from passing (`ZOTERO_LIBRARY_ID="0"` CI workarounds eliminated); Zotero access activates only when `[mcp]` and an external `zotero-mcp` server are configured.

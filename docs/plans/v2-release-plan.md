@@ -1,6 +1,6 @@
 # Buttermilk v2.0 Zero-Backwards-Compatibility Release Plan
 
-- **Status**: Proposed Implementation Plan (requires maintainer approval before Phase 1 cuts)
+- **Status**: Phases 0-2 Complete through Gate 2 (`legacy/0.x` frozen at `3f91166c`; offline probes recorded; Phases 1-2 implemented and verified offline)
 - **Baseline Audited**: `dev` (`3f91166c`, tag `v0.0.61`) and v2.0 architectural baseline (`.agent/rules/*`, `docs/specs/*`, `docs/adr/0001` through `0006`)
 - **Thesis**: **Buttermilk observes; projects evaluate.**
 
@@ -113,8 +113,17 @@ All load-bearing v2.0 assumptions MUST pass cheap, time-boxed validation probes 
 
 ### Phase 0: Freeze `v0.x` and Execute Epistemic Probes
 
-- **Scope**: Preserve `dev` (`3f91166c` / `v0.0.61`) via a frozen `legacy/0.x` branch/tag so active 0.x studies remain reproducible; execute isolated Probes **P1 through P5** on spike branches without altering v0.x code.
-- **Stopping Condition (Gate 0 -> 1)**: All 5 probes record observed pass/fallback outcomes in writing before locking v2 implementation files.
+- **Scope**: Preserve `dev` (`3f91166c` / `v0.0.61`) via a frozen `legacy/0.x` branch so active 0.x studies remain reproducible; execute isolated Probes **P1 through P5** on offline checks without altering `dev`.
+- **Stopping Condition (Gate 0 -> 1)**: All 5 probes record observed pass/fallback/deferral outcomes in writing before locking v2 implementation files.
+
+#### Observed Phase 0 Outcomes
+
+- **Legacy Freeze**: `origin/legacy/0.x` pushed directly from `origin/dev` (`3f91166c39f9dbb2b7c0a91c3af1981bdd0c51ec`, untagged); `dev` remains untouched.
+- **P1 (Offline Passed; Paid Live Spike Deferred)**: `httpx.MockTransport` verified `reference_fields` stripping, SHA-256 `record_hashes`, OpenRouter `provider`/`cache_control` wire gating (`localhost` rejected both with `400`/`422` when sent and passed when gated off), untouched `raw_response` capture on `HTTPStatusError` (`429`), and non-mutating JSON-schema parsing (`P1_OFFLINE: PASS`). Paid live cheap-model spike deferred (out of scope for offline build).
+- **P2 (Offline Passed)**: Pydantic `CollectConfig` (`extra="forbid"`) exported Draft 2020-12 JSON Schema (`"$schema"` injected), accepted valid configs, rejected unexpected keys under `jsonschema`, and left `~/.cache/buttermilk/models/models.json` absent (`P2_OFFLINE: PASS`).
+- **P3 (Offline Passed)**: `fsspec` wrote/read append-only `.jsonl.gz` rows (`ok` and `error` with `request_hash=None`), ran `COALESCE(request_hash, '')` backfill anti-join selecting `1` pending row in `0.0002s` with zero file SHA-256 mutation (`P3_OFFLINE: PASS`), and `dlt` loaded `raw_response` with `data_type="json"` into local DuckDB with `has_failed_jobs=False` (`P3_DLT_OFFLINE: PASS`).
+- **P4 (Offline Passed; Live Zotero Deferred)**: `mcp` `2.3.0` client over `stdio` connected to an isolated mock `MCPServer` (`mcp.server.mcpserver.MCPServer` -- note `mcp` 2.x renamed `FastMCP` to `MCPServer`) without `pyzotero` installed, discovered `fetch_items`, and retrieved 3 bibliographic records (`P4_OFFLINE: PASS`). Live `zotero-mcp` integration requires Zotero credentials and is deferred to Phase 3.
+- **P5 (Deferred to Phase 2/3)**: Offline `--dry-run` / `--smoke 2` (`httpx.MockTransport`) depends on Phase 2 CLI/runner implementation and Phase 3 `examples/study-starter/` creation; paid live OpenRouter `--smoke 2` is deferred to Phase 4.
 
 ### Phase 1: Clean-Slate Removal, `pyproject.toml`, Config, and Schemas
 

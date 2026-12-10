@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Thin OpenAI-compatible httpx adapter defaulting base_url to OpenRouter."""
+
+from __future__ import annotations
+
+import copy
+import json
+from collections.abc import Sequence
+from typing import Any
+
+import jinja2
+import jsonschema
+from pydantic import BaseModel, ConfigDict
+
+from buttermilk.config import GenerationParams, LLMEndpoint, OpenRouterProviderConfig, is_openrouter_url
+from buttermilk.schemas import ContentPart, Record, RunManifest, assert_no_reference_fields
+
+
+class ParsedResponse(BaseModel):
+    """Non-destructive parsed fields extracted alongside untouched raw_response."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    parsed_output: dict[str, Any] | None = None
+    usage: dict[str, Any] | None = None
+    provider_model_id: str | None = None
+
+
+def _render_user_content(
+    record: Record,
+    *,
+    prompt_template: str | None,
+    criterion: str | None,
+) -> str | list[dict[str, Any]]:
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False)
+    context: dict[str, Any] = {
+        "record": record,
+        "record_id": record.record_id,
+        "content": record.content,
+        "metadata": record.metadata,
+        "criterion": criterion,
+    }
+    if prompt_template is not None:
+        rendered_text = env.from_string(prompt_template).render(**context)
+        if isinstance(record.content, list):
+            blocks: list[dict[str, Any]] = [{"type": "text", "text": rendered_text}]
+            for part in record.content:
+                if part.type == "image_ref" and part.uri:
+                    blocks.append({"type": "image_url", "image_url": {"url": part.uri}})
+            return blocks
+        return rendered_text
+
+    if isinstance(record.content, str):
+        return record.content
+    return [_part_to_openai_block(part) for part in record.content]
+
+
+def _part_to_openai_block(part: ContentPart) -> dict[str, Any]:
+    if part.type == "text":
+        return {"type": "text", "text": part.text or ""}
+    if part.type == "image_ref":
+        return {"type": "image_url", "image_url": {"url": part.uri or ""}}
+    return {"type": "text", "text": f"[chunk {part.start_offset}:{part.end_offset}] {part.text or ''}".strip()}
+
+
+def _extract_assistant_text(raw_response: dict[str, Any]) -> str:
+    choices = raw_response.get("choices")
+    if not isinstance(choices, list) or not choices:
+        msg = "Response JSON is missing non-empty 'choices'"
+        raise ValueError(msg)
+    first = choices[0]
+    if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
+        msg = "Response JSON choices[0] is missing 'message'"
+        raise ValueError(msg)
+    content = first["message"].get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [item.get("text", "") for item in content if isinstance(item, dict) and item.get("type") == "text"]
+        return "".join(parts)
+    msg = "Assistant message content must be string or text block list"
+    raise ValueError(msg)
+
+
+class OpenAIAdapter:
+    """Thin OpenAI-compatible HTTP adapter with OpenRouter defaults and prefix-cache gating."""
+
+    def __init__(
+        self,
+        endpoint: LLMEndpoint,
+        *,
+        params: GenerationParams,
+        provider: OpenRouterProviderConfig | None = None,
+        reference_fields: Sequence[str] = (),
+        cache_token_floor: int = 1024,
+    ) -> None:
+        self.endpoint = endpoint
+        self.base_url = endpoint.base_url.rstrip("/")
+        self.params = params
+        self.provider = provider if is_openrouter_url(self.base_url) else None
+        self.reference_fields = tuple(reference_fields)
+        self.cache_token_floor = cache_token_floor
+
+    def chat_completions_url(self) -> str:
+        """Return target OpenAI-compatible chat completions endpoint URL."""
+        return f"{self.base_url}/chat/completions"
+
+    def supports_anthropic_cache_control(self, system_block: str) -> bool:
+        """Gate Anthropic cache_control breakpoints by model/route capability and token floor."""
+        if not system_block:
+            return False
+        model_lower = self.endpoint.model.lower()
+        is_anthropic_model = "anthropic/" in model_lower or "claude" in model_lower
+        supports_route = is_openrouter_url(self.base_url) or "anthropic.com" in self.base_url.lower()
+        approx_tokens = len(system_block) // 4
+        return is_anthropic_model and supports_route and approx_tokens >= self.cache_token_floor
+
+    def build_messages(
+        self,
+        record: Record,
+        *,
+        system_block: str = "",
+        prompt_template: str | None = None,
+        criterion: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Assemble deterministic leading system block before per-record user turn."""
+        assert_no_reference_fields(record, self.reference_fields)
+        messages: list[dict[str, Any]] = []
+        if system_block:
+            if self.supports_anthropic_cache_control(system_block):
+                messages.append(
+                    {
+                        "role": "system",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": system_block,
+                                "cache_control": {"type": "ephemeral"},
+                            }
+                        ],
+                    }
+                )
+            else:
+                messages.append({"role": "system", "content": system_block})
+
+        user_content = _render_user_content(record, prompt_template=prompt_template, criterion=criterion)
+        messages.append({"role": "user", "content": user_content})
+        return messages
+
+    def build_payload(
+        self,
+        record: Record,
+        manifest: RunManifest,
+        *,
+        system_block: str = "",
+        prompt_template: str | None = None,
+        criterion: str | None = None,
+        output_schema: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Build OpenAI-compatible request payload with gated OpenRouter fields."""
+        _ = manifest
+        messages = self.build_messages(
+            record,
+            system_block=system_block,
+            prompt_template=prompt_template,
+            criterion=criterion,
+        )
+        payload: dict[str, Any] = {
+            "model": self.endpoint.model,
+            "messages": messages,
+            "temperature": self.params.temperature,
+            "max_tokens": self.params.max_tokens,
+        }
+        if self.params.top_p is not None:
+            payload["top_p"] = self.params.top_p
+        if self.params.seed is not None:
+            payload["seed"] = self.params.seed
+        if self.provider is not None and is_openrouter_url(self.base_url):
+            provider_dump = self.provider.model_dump(exclude_none=True)
+            if provider_dump:
+                payload["provider"] = provider_dump
+        if output_schema is not None:
+            payload["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "observation_output",
+                    "strict": True,
+                    "schema": output_schema,
+                },
+            }
+        return payload
+
+    def parse_response(
+        self,
+        raw_response: dict[str, Any],
+        *,
+        output_schema: dict[str, Any] | None = None,
+    ) -> ParsedResponse:
+        """Validate optional structured output and extract usage without mutating raw_response."""
+        raw_model = raw_response.get("model")
+        provider_model_id = raw_model if isinstance(raw_model, str) and raw_model else self.endpoint.model
+
+        raw_usage = raw_response.get("usage")
+        usage = copy.deepcopy(raw_usage) if isinstance(raw_usage, dict) else None
+
+        parsed_output: dict[str, Any] | None = None
+        if output_schema is not None:
+            text = _extract_assistant_text(raw_response)
+            candidate = json.loads(text)
+            if not isinstance(candidate, dict):
+                msg = "Structured response must decode to a JSON object"
+                raise ValueError(msg)
+            jsonschema.validate(instance=candidate, schema=output_schema)
+            parsed_output = candidate
+
+        return ParsedResponse(
+            parsed_output=parsed_output,
+            usage=usage,
+            provider_model_id=provider_model_id,
+        )

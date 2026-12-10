@@ -38,4 +38,4 @@ Closes # (issue number)
 
 ---
 
-**Note**: See [docs/DEVELOPMENT_STANDARDS.md](docs/DEVELOPMENT_STANDARDS.md) for required development process.
+**Note**: See [CONTRIBUTING.md](CONTRIBUTING.md) and [`.agent/CORE.md`](.agent/CORE.md) for development standards.
