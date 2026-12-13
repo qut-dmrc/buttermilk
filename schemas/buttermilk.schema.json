@@ -1,0 +1,652 @@
+{
+  "$defs": {
+    "BackoffConfig": {
+      "additionalProperties": false,
+      "description": "Operational retry/backoff policy.",
+      "properties": {
+        "initial_delay_s": {
+          "default": 1.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Initial Delay S",
+          "type": "number"
+        },
+        "max_delay_s": {
+          "default": 60.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Max Delay S",
+          "type": "number"
+        },
+        "max_attempts": {
+          "default": 5,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        }
+      },
+      "title": "BackoffConfig",
+      "type": "object"
+    },
+    "CorpusConfig": {
+      "additionalProperties": false,
+      "description": "Corpus input specification.",
+      "properties": {
+        "uri": {
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        },
+        "id_field": {
+          "default": "record_id",
+          "title": "Id Field",
+          "type": "string"
+        },
+        "content_field": {
+          "default": "content",
+          "title": "Content Field",
+          "type": "string"
+        },
+        "metadata_fields": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Metadata Fields"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "title": "CorpusConfig",
+      "type": "object"
+    },
+    "GenerationParams": {
+      "additionalProperties": false,
+      "description": "Explicit researcher-declared LLM generation parameters.",
+      "properties": {
+        "temperature": {
+          "maximum": 2.0,
+          "minimum": 0.0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "max_tokens": {
+          "minimum": 1,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "top_p": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "maximum": 1.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Top P"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        }
+      },
+      "required": [
+        "temperature",
+        "max_tokens"
+      ],
+      "title": "GenerationParams",
+      "type": "object"
+    },
+    "LLMEndpoint": {
+      "additionalProperties": false,
+      "description": "OpenAI-compatible LLM endpoint definition (OpenRouter default).",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "const": "llm",
+          "default": "llm",
+          "title": "Kind",
+          "type": "string"
+        },
+        "model": {
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "base_url": {
+          "default": "https://openrouter.ai/api/v1",
+          "title": "Base Url",
+          "type": "string"
+        },
+        "api_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Api Key"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Headers",
+          "type": "object"
+        },
+        "params": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GenerationParams"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenRouterProviderConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "prompts": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Prompts"
+        },
+        "criteria": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Criteria"
+        },
+        "system_prompt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System Prompt"
+        },
+        "output_schema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Schema"
+        },
+        "repeats": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repeats"
+        },
+        "concurrency": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Concurrency"
+        },
+        "backoff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackoffConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "model"
+      ],
+      "title": "LLMEndpoint",
+      "type": "object"
+    },
+    "MCPServerConfig": {
+      "additionalProperties": false,
+      "description": "Out-of-process MCP (2026-07-28) server specification.",
+      "properties": {
+        "transport": {
+          "enum": [
+            "stdio",
+            "streamable_http"
+          ],
+          "title": "Transport",
+          "type": "string"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Command"
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Url"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Headers",
+          "type": "object"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "object"
+        }
+      },
+      "required": [
+        "transport"
+      ],
+      "title": "MCPServerConfig",
+      "type": "object"
+    },
+    "OpenRouterProviderConfig": {
+      "additionalProperties": false,
+      "description": "OpenRouter provider/ZDR routing policy.",
+      "properties": {
+        "order": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Order"
+        },
+        "only": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Only"
+        },
+        "ignore": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ignore"
+        },
+        "allow_fallbacks": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Allow Fallbacks"
+        },
+        "require_parameters": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Require Parameters"
+        },
+        "data_collection": {
+          "anyOf": [
+            {
+              "enum": [
+                "allow",
+                "deny"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data Collection"
+        },
+        "zdr": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Zdr"
+        },
+        "sort": {
+          "anyOf": [
+            {
+              "enum": [
+                "price",
+                "throughput",
+                "latency"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sort"
+        }
+      },
+      "title": "OpenRouterProviderConfig",
+      "type": "object"
+    },
+    "SinkConfig": {
+      "additionalProperties": false,
+      "description": "Append-only fsspec observation sink specification.",
+      "properties": {
+        "uri": {
+          "minLength": 1,
+          "title": "Uri",
+          "type": "string"
+        },
+        "endpoint_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Endpoint Url"
+        },
+        "storage_options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Storage Options",
+          "type": "object"
+        }
+      },
+      "required": [
+        "uri"
+      ],
+      "title": "SinkConfig",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Top-level flat buttermilk.yaml schema.",
+  "properties": {
+    "schema_version": {
+      "const": "2.0.0",
+      "default": "2.0.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "corpus": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/CorpusConfig"
+        }
+      ],
+      "title": "Corpus"
+    },
+    "sink": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/SinkConfig"
+        }
+      ],
+      "title": "Sink"
+    },
+    "reference_fields": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Reference Fields",
+      "type": "array"
+    },
+    "system_prompt": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "System Prompt"
+    },
+    "prompts": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Prompts",
+      "type": "array"
+    },
+    "criteria": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Criteria",
+      "type": "array"
+    },
+    "output_schema": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Output Schema"
+    },
+    "params": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GenerationParams"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "provider": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OpenRouterProviderConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "repeats": {
+      "default": 1,
+      "minimum": 1,
+      "title": "Repeats",
+      "type": "integer"
+    },
+    "concurrency": {
+      "default": 10,
+      "minimum": 1,
+      "title": "Concurrency",
+      "type": "integer"
+    },
+    "backoff": {
+      "$ref": "#/$defs/BackoffConfig"
+    },
+    "endpoints": {
+      "items": {
+        "$ref": "#/$defs/LLMEndpoint"
+      },
+      "minItems": 1,
+      "title": "Endpoints",
+      "type": "array"
+    },
+    "mcp_servers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/MCPServerConfig"
+      },
+      "title": "Mcp Servers",
+      "type": "object"
+    }
+  },
+  "required": [
+    "corpus",
+    "sink",
+    "endpoints"
+  ],
+  "title": "CollectConfig",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/qut-dmrc/buttermilk/dev/schemas/buttermilk.schema.json"
+}

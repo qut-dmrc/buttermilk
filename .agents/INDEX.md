@@ -1,6 +1,6 @@
 # Documentation Index
 
-Verified file map for agents working in the `buttermilk` repository. `.agent/rules/` defines the authoritative v2.0 doctrine, synchronized with `README.md`, `docs/specs/`, `docs/adr/`, and `docs/plans/v2-release-plan.md`; `.py` modules under `buttermilk/` are outgoing 0.x code unless noted otherwise.
+Verified file map for agents working in the `buttermilk` repository. `.agent/rules/` defines the authoritative v2.0 doctrine, synchronized with `README.md`, `docs/specs/`, `docs/adr/`, and `docs/plans/v2-release-plan.md`.
 
 ## Agent Doctrine
 
@@ -9,7 +9,6 @@ Verified file map for agents working in the `buttermilk` repository. `.agent/rul
 - `.agent/rules/techstack.md`: v2.0 dependency stack (generic `httpx` Observable API Wrapper, `fsspec` JSONL, `opentelemetry-api` + `structlog`), thin plumbing extras (`[s3]`, `[gcs]`, `[otel]`, `[dlt]`, `[mcp]`), batch deferral, and zero-compatibility cuts from 0.x.
 - `.agent/rules/STYLE.md`: Observation/evaluation separation, verbatim `raw_response`, `reference_fields` stripping, logging, and formatting conventions.
 - `.agent/rules/tests.md`: v2.0 testing standards (`--dry-run`, `httpx.MockTransport`, `reference_fields` stripping, verbatim `raw_response` JSONL persistence, prefix-clean `cache_control` ordering, loud error accounting).
-- `.agent/workflows/`: **Outgoing 0.x transition guides** (`DEBUGGING.md`, `DEVELOPMENT.md`, `GROUPCHAT-DEBUG.md`, `PERFORMANCE_TESTING.md`, `TESTING.md`) kept solely for legacy 0.x maintenance; superseded for v2.0 by `.agent/rules/`.
 - `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`: Root entry points importing `.agent/CORE.md`.
 
 ## Positioning, Specs, and ADRs
@@ -22,11 +21,16 @@ Verified file map for agents working in the `buttermilk` repository. `.agent/rul
 - `CONTRIBUTING.md`: `uv` setup, markers, GPL-3.0-or-later SPDX rule, release workflow.
 - `pyproject.toml`: Dependencies, pytest markers, `ruff`, `mypy`, and entry-point config.
 
-## Current 0.x Package & Test Layout
+## v2.0 Package, Schema, & Test Layout
 
-- `buttermilk/_core/`: Current 0.x core internals (`config_bootstrap`, `execution_context`, `llms`, `agent`, `orchestrator`, `contract`, `log`).
-- `buttermilk/agents/`, `buttermilk/orchestrators/`, `buttermilk/runner/`, `buttermilk/api/`: Current 0.x agent, A2A groupchat, runner, and FastAPI modules.
-- `buttermilk/batch/`, `buttermilk/toxicity/`, `buttermilk/libs/`, `buttermilk/frontend/`: Current 0.x batch, toxicity, Zotero/Slack/HF, and chat frontend modules.
-- `buttermilk/storage/`, `buttermilk/processors/`, `buttermilk/data/`, `buttermilk/utils/`, `buttermilk/schemas/`: Storage, processors, data loaders, OTel/BigQuery utilities, JSON/SQL schemas.
-- `buttermilk/conf/`: Current 0.x Hydra configuration directory.
-- `tests/`: Current 0.x unit, integration, performance, and end-to-end tests (`tests/conftest.py`); `tests/CLAUDE.md` is an **outgoing 0.x transition guide** superseded for v2.0 by `.agent/rules/tests.md`.
+- `buttermilk/__init__.py`: Public v2.0 API exports (`collect`, `http_endpoint`, `load_records`, `load_config`, config/schema models).
+- `buttermilk/config.py`: Flat `CollectConfig` loader (`LLMEndpoint`, `CorpusConfig`, `SinkConfig`, `extra="forbid"`, `${ENV_VAR}` resolution), Draft 2020-12 schema exporter, and ephemeral secret resolution.
+- `buttermilk/schemas.py`: SemVer-versioned `Record`, `RunManifest`, `Observation` (`raw_response`, `record_hashes[]`), and `reference_fields` isolation checks.
+- `buttermilk/wrapper.py`: Generic `httpx` `ObservableWrapper` and `http_endpoint(...)` helper.
+- `buttermilk/adapters/openai.py`: Thin OpenRouter-default OpenAI-compatible `httpx` adapter (`OpenAIAdapter`).
+- `buttermilk/sink.py`: Append-only `fsspec` `.jsonl` / `.jsonl.gz` `ObservationSink` and NULL-safe backfill key reader.
+- `buttermilk/telemetry.py`: `structlog` JSON logger and `opentelemetry-api` span helper (optional `[otel]` OTLP export).
+- `buttermilk/runner.py`: Stateless async/streaming `buttermilk.collect(...)` runner (`--dry-run`, `--smoke`, prefix-major scheduling, backfill).
+- `buttermilk/cli.py`: Thin `typer` CLI (`buttermilk` entry-point).
+- `schemas/buttermilk.schema.json`: Published Draft 2020-12 JSON Schema for `buttermilk.yaml`.
+- `tests/`: Offline `httpx.MockTransport` and boundary-fake unit test suite.

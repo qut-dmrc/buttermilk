@@ -17,7 +17,7 @@ As a legal scholar extracting structured constitutional clauses and rights citat
 
 As a computational media researcher testing prompt sensitivity against human-annotated gold labels, I want input preparation to strip configured `reference_fields` prior to call execution (failing loudly if forbidden keys leak) while recording `record_hashes[]` and `manifest_id` on every prediction, so that prompt inputs remain uncontaminated and all agreement, validity, and statistical scoring run downstream in my study repository.
 
-### Story: COTS and REST/GraphQL Ensembles
+### Story: COTS and REST/GraphQL Observation Sweeps
 
 As a content-moderation researcher comparing commercial moderation endpoints or external REST/GraphQL data sources alongside foundation models, I want every API call routed through the same generic `httpx` Observable API Wrapper (`ObservableWrapper`) emitting the same verbatim `raw_response` JSONL `Observation` envelope as LLM calls, so that downstream SQL/dbt queries and IRR models evaluate human coders, COTS APIs, and LLMs identically.
 

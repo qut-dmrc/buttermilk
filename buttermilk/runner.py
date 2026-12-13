@@ -1,0 +1,655 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Stateless async/streaming buttermilk.collect(...) runner with dry-run, smoke, and backfill."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.metadata
+import platform
+import subprocess
+import uuid
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import anyio
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+
+from buttermilk.adapters.openai import OpenAIAdapter
+from buttermilk.config import (
+    BackoffConfig,
+    CollectConfig,
+    CorpusConfig,
+    GenerationParams,
+    LLMEndpoint,
+    MCPServerConfig,
+    OpenRouterProviderConfig,
+    SinkConfig,
+    assemble_system_block,
+    is_openrouter_url,
+    load_raw_config,
+    load_records,
+    resolve_criterion,
+    resolve_endpoint_api_key,
+    resolve_env_placeholders,
+    resolve_output_schema,
+    resolve_text_or_path,
+    validate_env_syntax,
+)
+from buttermilk.schemas import (
+    SCHEMA_VERSION,
+    ExecutionEnvMetadata,
+    Observation,
+    ObservationKey,
+    ProvenanceSnapshot,
+    Record,
+    ResolvedEndpoint,
+    RunManifest,
+    assert_no_reference_fields,
+    compute_request_hash,
+    sha256_canonical,
+)
+from buttermilk.sink import ObservationSink
+from buttermilk.telemetry import configure_otel_if_enabled, get_logger
+from buttermilk.wrapper import ObservableWrapper
+
+
+class CollectResult(BaseModel):
+    """Immutable run summary with helper to stream observations from sink."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    manifest: RunManifest
+    sink_uri: str
+    observation_uris: list[str] = Field(default_factory=list)
+    observations_written: int = 0
+    skipped_backfill: int = 0
+    ok_count: int = 0
+    error_count: int = 0
+    dry_run: bool = False
+    pending_count: int = 0
+    _sink: ObservationSink | None = PrivateAttr(default=None)
+
+    def read_observations(self, all_existing: bool = False) -> list[Observation]:
+        """Return status='ok' observations from this run or across the full sink."""
+        if self._sink is None:
+            return []
+        if all_existing:
+            return self._sink.read_observations_sync(status="ok")
+        return self._sink.read_observations_sync(status="ok", run_id=self.manifest.run_id)
+
+    def bind_sink(self, sink: ObservationSink) -> CollectResult:
+        """Attach runtime ObservationSink handle without altering model fields."""
+        object.__setattr__(self, "_sink", sink)
+        return self
+
+
+@dataclass(frozen=True)
+class _PlannedCell:
+    wrapper: ObservableWrapper
+    record: Record
+    system_block: str
+    prompt_id: str | None
+    prompt_template: str | None
+    criterion: str | None
+    output_schema: dict[str, Any] | None
+    request_hash: str | None
+    repeat_idx: int
+
+    @property
+    def backfill_key(self) -> ObservationKey:
+        return (
+            self.record.record_id,
+            self.record.record_hash,
+            self.wrapper.endpoint_id,
+            self.request_hash or "",
+            self.wrapper.model_alias,
+            self.repeat_idx,
+        )
+
+
+@dataclass
+class _ActiveSettings:
+    corpus: str | CorpusConfig | None
+    sink: str | SinkConfig
+    reference_fields: list[str]
+    system_prompt: str | None
+    prompts: list[str]
+    criteria: list[str]
+    output_schema: str | dict[str, Any] | None
+    params: GenerationParams | None
+    provider: OpenRouterProviderConfig | None
+    repeats: int
+    concurrency: int
+    backoff: BackoffConfig
+    llm_endpoints: list[LLMEndpoint]
+    custom_wrappers: list[ObservableWrapper]
+    mcp_servers: dict[str, MCPServerConfig]
+    base_dir: Path
+
+
+def _git_sha(base_dir: Path) -> str:
+    try:
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=base_dir, stderr=subprocess.PIPE).decode().strip()
+        dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=base_dir, stderr=subprocess.PIPE).decode().strip()
+        return f"{sha}-dirty" if dirty else sha
+    except Exception:
+        return "unknown"
+
+
+def _uv_lock_hash(base_dir: Path) -> str:
+    lock_path = base_dir / "uv.lock"
+    if lock_path.is_file():
+        return hashlib.sha256(lock_path.read_bytes()).hexdigest()
+    return "unavailable"
+
+
+def _buttermilk_version() -> str:
+    try:
+        return importlib.metadata.version("buttermilk")
+    except importlib.metadata.PackageNotFoundError:
+        return "2.0.0.dev0"
+
+
+def _load_base_raw_config(config: str | Path | CollectConfig | None) -> tuple[dict[str, Any], Path]:
+    if isinstance(config, (str, Path)):
+        cfg_path = Path(config)
+        return load_raw_config(cfg_path), cfg_path.parent
+    if isinstance(config, CollectConfig):
+        return config.model_dump(mode="python"), Path.cwd()
+    return {}, Path.cwd()
+
+
+def _split_override_endpoints(
+    raw: dict[str, Any],
+    endpoints: Sequence[LLMEndpoint | ObservableWrapper] | None,
+) -> tuple[list[LLMEndpoint], list[ObservableWrapper], bool]:
+    if endpoints is None:
+        return [], [], False
+    llm_eps = [item for item in endpoints if not isinstance(item, ObservableWrapper)]
+    custom_wrappers = [item for item in endpoints if isinstance(item, ObservableWrapper)]
+    if llm_eps:
+        raw["endpoints"] = llm_eps
+        return llm_eps, custom_wrappers, False
+    raw["endpoints"] = [{"id": "__placeholder__", "model": "__placeholder__"}]
+    raw.setdefault("params", {"temperature": 0.0, "max_tokens": 1})
+    return [], custom_wrappers, True
+
+
+def _merge_active_settings(
+    config: str | Path | CollectConfig | None,
+    *,
+    overrides: dict[str, Any],
+    endpoints: Sequence[LLMEndpoint | ObservableWrapper] | None,
+    has_records: bool,
+) -> _ActiveSettings:
+    raw, base_dir = _load_base_raw_config(config)
+    for key, val in overrides.items():
+        if val is not None:
+            raw[key] = val
+    if has_records and "corpus" not in raw:
+        raw["corpus"] = "in_memory://records"
+
+    _, custom_wrappers, replaced_by_custom = _split_override_endpoints(raw, endpoints)
+    validated = CollectConfig.model_validate(raw)
+    final_llm_eps = [] if replaced_by_custom else list(validated.endpoints)
+
+    seen_ids: set[str] = set()
+    for ep_id in [e.id for e in final_llm_eps] + [w.endpoint_id for w in custom_wrappers]:
+        if ep_id in seen_ids:
+            msg = f"Duplicate active endpoint id {ep_id!r}"
+            raise ValueError(msg)
+        seen_ids.add(ep_id)
+    if not seen_ids:
+        msg = "No active endpoints configured"
+        raise ValueError(msg)
+
+    raw_sink = validated.sink.model_dump() if isinstance(validated.sink, SinkConfig) else validated.sink
+    resolved_sink = resolve_env_placeholders(raw_sink)
+    final_sink: str | SinkConfig = SinkConfig.model_validate(resolved_sink) if isinstance(resolved_sink, dict) else str(resolved_sink)
+
+    resolved_corpus: str | CorpusConfig | None = None
+    if not has_records:
+        raw_corpus = validated.corpus.model_dump() if isinstance(validated.corpus, CorpusConfig) else validated.corpus
+        resolved_c = resolve_env_placeholders(raw_corpus)
+        resolved_corpus = CorpusConfig.model_validate(resolved_c) if isinstance(resolved_c, dict) else str(resolved_c)
+
+    resolved_mcp = {
+        name: MCPServerConfig.model_validate(resolve_env_placeholders(mcp_cfg.model_dump())) for name, mcp_cfg in validated.mcp_servers.items()
+    }
+    resolved_llm_eps = [LLMEndpoint.model_validate(resolve_env_placeholders(ep.model_dump())) for ep in final_llm_eps]
+    for wrapper in custom_wrappers:
+        validate_env_syntax(wrapper.headers)
+        wrapper.resolve_runtime_headers()
+
+    return _ActiveSettings(
+        corpus=resolved_corpus,
+        sink=final_sink,
+        reference_fields=list(validated.reference_fields),
+        system_prompt=validated.system_prompt,
+        prompts=list(validated.prompts),
+        criteria=list(validated.criteria),
+        output_schema=validated.output_schema,
+        params=validated.params,
+        provider=validated.provider,
+        repeats=validated.repeats,
+        concurrency=validated.concurrency,
+        backoff=validated.backoff,
+        llm_endpoints=resolved_llm_eps,
+        custom_wrappers=custom_wrappers,
+        mcp_servers=resolved_mcp,
+        base_dir=base_dir,
+    )
+
+
+def _load_active_records(
+    settings: _ActiveSettings,
+    *,
+    records: Iterable[Record] | None,
+    limit: int | None,
+    smoke: int | None,
+    shard_index: int,
+    shard_count: int,
+) -> list[Record]:
+    if records is not None:
+        loaded = list(records)
+        for rec in loaded:
+            assert_no_reference_fields(rec, settings.reference_fields)
+        if shard_count > 1:
+            loaded = [rec for idx, rec in enumerate(loaded) if idx % shard_count == shard_index]
+        if limit is not None:
+            loaded = loaded[:limit]
+    else:
+        assert settings.corpus is not None
+        corpus_source: str | Path | CorpusConfig = settings.corpus
+        if isinstance(corpus_source, str):
+            candidate = settings.base_dir / corpus_source
+            if candidate.exists():
+                corpus_source = candidate
+        elif isinstance(corpus_source, CorpusConfig):
+            candidate = settings.base_dir / corpus_source.uri
+            if candidate.exists():
+                corpus_source = corpus_source.model_copy(update={"uri": str(candidate)})
+        loaded = load_records(
+            corpus_source,
+            reference_fields=settings.reference_fields,
+            limit=limit,
+            shard_index=shard_index,
+            shard_count=shard_count,
+        )
+
+    if smoke is not None:
+        if smoke < 1:
+            msg = f"smoke must be >= 1, got {smoke}"
+            raise ValueError(msg)
+        loaded = loaded[:smoke]
+    return loaded
+
+
+def _plan_cells(
+    settings: _ActiveSettings,
+    records: list[Record],
+) -> tuple[list[_PlannedCell], dict[str, ResolvedEndpoint], dict[str, ProvenanceSnapshot]]:
+    planned: list[_PlannedCell] = []
+    manifest_endpoints: dict[str, ResolvedEndpoint] = {}
+    provenance: dict[str, ProvenanceSnapshot] = {}
+
+    for ep in settings.llm_endpoints:
+        ep_params = ep.params or settings.params
+        assert ep_params is not None
+        effective_provider = ep.provider if ep.provider is not None else (settings.provider if is_openrouter_url(ep.base_url) else None)
+        if not is_openrouter_url(ep.base_url):
+            effective_provider = None
+
+        api_key = resolve_endpoint_api_key(ep)
+        ep_backoff = ep.backoff or settings.backoff
+        ep_repeats = ep.repeats if ep.repeats is not None else settings.repeats
+        ep_concurrency = ep.concurrency if ep.concurrency is not None else settings.concurrency
+        adapter = OpenAIAdapter(
+            ep,
+            params=ep_params,
+            provider=effective_provider,
+            reference_fields=settings.reference_fields,
+        )
+        wrapper = ObservableWrapper(
+            endpoint_id=ep.id,
+            endpoint_kind="llm",
+            model_alias=ep.id,
+            base_url=ep.base_url,
+            provider_model_id=ep.model,
+            headers=ep.headers,
+            reference_fields=settings.reference_fields,
+            repeats=ep_repeats,
+            concurrency=ep_concurrency,
+            backoff=ep_backoff,
+            adapter=adapter,
+            api_key=api_key,
+        )
+        manifest_endpoints[ep.id] = ResolvedEndpoint(
+            endpoint_kind="llm",
+            adapter="openai_compatible",
+            base_url=ep.base_url,
+            model_or_path=ep.model,
+            openrouter_provider=effective_provider.model_dump(exclude_none=True) if effective_provider else None,
+            explicit_generation_params=ep_params.model_dump(exclude_none=True),
+            reference_fields=list(settings.reference_fields),
+            operational_policy={
+                "repeats": ep_repeats,
+                "concurrency": ep_concurrency,
+                "backoff": ep_backoff.model_dump(),
+                "header_keys": sorted(ep.headers.keys()),
+            },
+            config_hash=sha256_canonical(
+                {
+                    "id": ep.id,
+                    "model": ep.model,
+                    "base_url": ep.base_url,
+                    "params": ep_params.model_dump(),
+                    "provider": effective_provider.model_dump() if effective_provider else None,
+                    "reference_fields": settings.reference_fields,
+                }
+            ),
+        )
+
+        ep_system_text = resolve_text_or_path(
+            ep.system_prompt if ep.system_prompt is not None else settings.system_prompt, base_dir=settings.base_dir
+        )
+        ep_schema = resolve_output_schema(ep.output_schema if ep.output_schema is not None else settings.output_schema, base_dir=settings.base_dir)
+        ep_criteria = ep.criteria if ep.criteria is not None else settings.criteria
+        ep_prompts = ep.prompts if ep.prompts is not None else settings.prompts
+
+        criterion_items: list[tuple[str | None, str | None]] = (
+            [resolve_criterion(c, base_dir=settings.base_dir) for c in ep_criteria] if ep_criteria else [(None, None)]
+        )
+        prompt_items: list[tuple[str | None, str | None]] = (
+            [(p, resolve_text_or_path(p, base_dir=settings.base_dir)) for p in ep_prompts] if ep_prompts else [(None, None)]
+        )
+
+        # Prefix-major scheduler order: endpoint -> criterion -> prompt -> record -> repeat
+        for criterion_label, criterion_rubric in criterion_items:
+            system_block = assemble_system_block(ep_system_text, criterion_rubric, ep_schema)
+            sys_hash = sha256_canonical(system_block) if system_block else None
+            schema_hash = sha256_canonical(ep_schema) if ep_schema is not None else None
+            for prompt_id, prompt_template in prompt_items:
+                req_hash = compute_request_hash(system_block or None, prompt_template, criterion_label, ep_schema)
+                provenance[req_hash] = ProvenanceSnapshot(
+                    prompt_id=prompt_id,
+                    criterion=criterion_label,
+                    resolved_system_block_hash=sys_hash,
+                    prompt_template_hash=sha256_canonical(prompt_template) if prompt_template is not None else None,
+                    output_schema_hash=schema_hash,
+                )
+                for rec in records:
+                    # Validate template & prefix ordering eagerly so --dry-run fails loudly on broken templates
+                    adapter.build_messages(
+                        rec,
+                        system_block=system_block,
+                        prompt_template=prompt_template,
+                        criterion=criterion_label,
+                    )
+                    for repeat_idx in range(ep_repeats):
+                        planned.append(
+                            _PlannedCell(
+                                wrapper=wrapper,
+                                record=rec,
+                                system_block=system_block,
+                                prompt_id=prompt_id,
+                                prompt_template=prompt_template,
+                                criterion=criterion_label,
+                                output_schema=ep_schema,
+                                request_hash=req_hash,
+                                repeat_idx=repeat_idx,
+                            )
+                        )
+
+    for wrapper in settings.custom_wrappers:
+        w_repeats = wrapper.repeats if wrapper.repeats is not None else settings.repeats
+        w_concurrency = wrapper.concurrency if wrapper.concurrency is not None else settings.concurrency
+        w_backoff = wrapper.backoff or settings.backoff
+        effective_wrapper = ObservableWrapper(
+            endpoint_id=wrapper.endpoint_id,
+            endpoint_kind=wrapper.endpoint_kind,
+            model_alias=wrapper.model_alias,
+            base_url=wrapper.base_url,
+            provider_model_id=wrapper.provider_model_id,
+            headers=wrapper.headers,
+            reference_fields=wrapper.reference_fields or settings.reference_fields,
+            repeats=w_repeats,
+            concurrency=w_concurrency,
+            backoff=w_backoff,
+            fn=wrapper.fn,
+        )
+        manifest_endpoints[wrapper.endpoint_id] = ResolvedEndpoint(
+            endpoint_kind=wrapper.endpoint_kind,
+            adapter="http_endpoint",
+            base_url=wrapper.base_url,
+            model_or_path=wrapper.provider_model_id,
+            openrouter_provider=None,
+            explicit_generation_params=None,
+            reference_fields=list(effective_wrapper.reference_fields),
+            operational_policy={
+                "repeats": w_repeats,
+                "concurrency": w_concurrency,
+                "backoff": w_backoff.model_dump(),
+                "header_keys": sorted(wrapper.headers.keys()),
+            },
+            config_hash=sha256_canonical(
+                {
+                    "id": wrapper.endpoint_id,
+                    "kind": wrapper.endpoint_kind,
+                    "base_url": wrapper.base_url,
+                    "provider_model_id": wrapper.provider_model_id,
+                    "reference_fields": effective_wrapper.reference_fields,
+                }
+            ),
+        )
+        for rec in records:
+            assert_no_reference_fields(rec, effective_wrapper.reference_fields)
+            for repeat_idx in range(w_repeats):
+                planned.append(
+                    _PlannedCell(
+                        wrapper=effective_wrapper,
+                        record=rec,
+                        system_block="",
+                        prompt_id=None,
+                        prompt_template=None,
+                        criterion=None,
+                        output_schema=None,
+                        request_hash=None,
+                        repeat_idx=repeat_idx,
+                    )
+                )
+
+    return planned, manifest_endpoints, provenance
+
+
+async def _execute_cells(
+    todo: list[_PlannedCell],
+    manifest: RunManifest,
+    *,
+    default_concurrency: int,
+    transport: httpx.AsyncBaseTransport | None,
+) -> list[Observation]:
+    results: list[Observation | None] = [None] * len(todo)
+
+    # Group sequentially by endpoint to preserve prefix-major cache locality while bounding per-endpoint concurrency
+    idx = 0
+    while idx < len(todo):
+        ep_id = todo[idx].wrapper.endpoint_id
+        end = idx
+        while end < len(todo) and todo[end].wrapper.endpoint_id == ep_id:
+            end += 1
+
+        wrapper = todo[idx].wrapper
+        conc = wrapper.concurrency if wrapper.concurrency is not None else default_concurrency
+        limiter = anyio.Semaphore(conc)
+        ep_headers = wrapper.resolve_runtime_headers()
+        client_kwargs: dict[str, Any] = {"headers": ep_headers}
+        if transport is not None:
+            client_kwargs["transport"] = transport
+
+        async with httpx.AsyncClient(**client_kwargs) as client:
+
+            async def _run_one(pos: int, cell: _PlannedCell, sem: anyio.Semaphore = limiter, http: httpx.AsyncClient = client) -> None:
+                async with sem:
+                    results[pos] = await cell.wrapper.call(
+                        cell.record,
+                        manifest,
+                        client=http,
+                        system_block=cell.system_block,
+                        prompt_id=cell.prompt_id,
+                        prompt_template=cell.prompt_template,
+                        criterion=cell.criterion,
+                        output_schema=cell.output_schema,
+                        request_hash=cell.request_hash,
+                        repeat_idx=cell.repeat_idx,
+                    )
+
+            async with anyio.create_task_group() as tg:
+                for pos in range(idx, end):
+                    tg.start_soon(_run_one, pos, todo[pos])
+
+        idx = end
+
+    return [obs for obs in results if obs is not None]
+
+
+async def collect(
+    config: str | Path | CollectConfig | None = None,
+    *,
+    records: Iterable[Record] | None = None,
+    corpus: str | Path | CorpusConfig | None = None,
+    endpoints: Sequence[LLMEndpoint | ObservableWrapper] | None = None,
+    prompts: Sequence[str | Path] | None = None,
+    system_prompt: str | Path | None = None,
+    output_schema: str | Path | dict[str, Any] | None = None,
+    params: GenerationParams | None = None,
+    provider: OpenRouterProviderConfig | None = None,
+    sink: str | Path | SinkConfig | None = None,
+    reference_fields: Sequence[str] | None = None,
+    criteria: Sequence[str] | None = None,
+    repeats: int | None = None,
+    concurrency: int | None = None,
+    backoff: BackoffConfig | None = None,
+    mcp_servers: dict[str, MCPServerConfig] | None = None,
+    backfill: bool = True,
+    dry_run: bool = False,
+    smoke: int | None = None,
+    limit: int | None = None,
+    shard_index: int = 0,
+    shard_count: int = 1,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> CollectResult:
+    """Execute a stateless observation collection sweep with dry-run, smoke, and backfill."""
+    configure_otel_if_enabled()
+    overrides = {
+        "corpus": str(corpus) if isinstance(corpus, Path) else corpus,
+        "sink": str(sink) if isinstance(sink, Path) else sink,
+        "reference_fields": list(reference_fields) if reference_fields is not None else None,
+        "system_prompt": str(system_prompt) if system_prompt is not None else None,
+        "prompts": [str(p) for p in prompts] if prompts is not None else None,
+        "criteria": list(criteria) if criteria is not None else None,
+        "output_schema": str(output_schema) if isinstance(output_schema, Path) else output_schema,
+        "params": params,
+        "provider": provider,
+        "repeats": repeats,
+        "concurrency": concurrency,
+        "backoff": backoff,
+        "mcp_servers": mcp_servers,
+    }
+    settings = _merge_active_settings(
+        config,
+        overrides=overrides,
+        endpoints=endpoints,
+        has_records=records is not None,
+    )
+    loaded_records = _load_active_records(
+        settings,
+        records=records,
+        limit=limit,
+        smoke=smoke,
+        shard_index=shard_index,
+        shard_count=shard_count,
+    )
+    planned, manifest_endpoints, provenance = _plan_cells(settings, loaded_records)
+
+    sink_obj = ObservationSink(settings.sink)
+    existing = await sink_obj.existing_keys() if backfill else set()
+    todo = [cell for cell in planned if cell.backfill_key not in existing]
+    skipped = len(planned) - len(todo)
+
+    run_id = uuid.uuid4().hex
+    manifest = RunManifest(
+        schema_version=SCHEMA_VERSION,
+        manifest_id=uuid.uuid4().hex,
+        run_id=run_id,
+        created_at=datetime.now(tz=UTC),
+        buttermilk_version=_buttermilk_version(),
+        study_git_sha=_git_sha(settings.base_dir),
+        uv_lock_hash=_uv_lock_hash(settings.base_dir),
+        endpoints=manifest_endpoints,
+        request_provenance=provenance,
+        execution_env=ExecutionEnvMetadata(
+            runner_type="local",
+            concurrency=settings.concurrency,
+            backoff=settings.backoff.model_dump(),
+            python_version=platform.python_version(),
+            os_platform=platform.system(),
+            cli_flags={
+                "backfill": backfill,
+                "dry_run": dry_run,
+                "smoke": smoke,
+                "limit": limit,
+                "shard_index": shard_index,
+                "shard_count": shard_count,
+            },
+        ),
+    )
+
+    logger = get_logger(run_id=run_id)
+    logger.info(
+        "collect_planned",
+        planned=len(planned),
+        pending=len(todo),
+        skipped_backfill=skipped,
+        dry_run=dry_run,
+    )
+
+    if dry_run:
+        return CollectResult(
+            manifest=manifest,
+            sink_uri=sink_obj.uri,
+            dry_run=True,
+            pending_count=len(todo),
+            skipped_backfill=skipped,
+        ).bind_sink(sink_obj)
+
+    await sink_obj.write_manifest(manifest)
+    observations = await _execute_cells(
+        todo,
+        manifest,
+        default_concurrency=settings.concurrency,
+        transport=transport,
+    )
+
+    obs_uris: list[str] = []
+    if observations:
+        part_uri = await sink_obj.write_observations(observations, run_id=run_id, shard_index=shard_index)
+        obs_uris.append(part_uri)
+
+    ok_count = sum(1 for o in observations if o.status == "ok")
+    error_count = sum(1 for o in observations if o.status == "error")
+    return CollectResult(
+        manifest=manifest,
+        sink_uri=sink_obj.uri,
+        observation_uris=obs_uris,
+        observations_written=len(observations),
+        skipped_backfill=skipped,
+        ok_count=ok_count,
+        error_count=error_count,
+        dry_run=False,
+        pending_count=len(todo),
+    ).bind_sink(sink_obj)

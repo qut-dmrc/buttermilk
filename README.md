@@ -6,7 +6,7 @@
 
 Developed by and for [@QUT-DMRC](https://research.qut.edu.au/dmrc/) researchers, Buttermilk v2.0 is a stateless observation-capture library for humanities and social science (HASS) scholars, paired with a plain self-contained `examples/study-starter/` directory.
 
-> **Branch & Migration Note**: Buttermilk is undergoing a zero-backwards-compatibility v2.0 architecture transition. The authoritative target architecture and decisions live in [`docs/specs/`](docs/specs/README.md) and [`docs/adr/`](docs/adr/README.md), with the full cutover plan in [`docs/plans/v2-release-plan.md`](docs/plans/v2-release-plan.md). Python code under `buttermilk/` currently holds outgoing 0.x modules pending v2.0 implementation.
+> **Branch & Migration Note**: Buttermilk v2.0 is a zero-backwards-compatibility rewrite governed by [`docs/specs/`](docs/specs/README.md) and [`docs/adr/`](docs/adr/README.md), with the cutover plan in [`docs/plans/v2-release-plan.md`](docs/plans/v2-release-plan.md). Legacy 0.x code is preserved on branch `legacy/0.x`.
 
 ## Core Thesis and Boundary
 
@@ -47,10 +47,8 @@ Buttermilk v2.0 drops legacy 0.x subsystems and excludes heavy or redundant stac
 ```bash
 git clone https://github.com/qut-dmrc/buttermilk.git
 cd buttermilk
-# Outgoing 0.x `dev` branch:
-uv sync --extra dev
-# v2.0 (PEP 735 dependency groups): uv sync --locked --group dev
-uv run pytest -m "not slow and not endtoend and not demo"
+uv sync --locked --group dev
+uv run pytest
 ```
 
 ## Contributing, Citation, and License

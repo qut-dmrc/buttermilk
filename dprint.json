@@ -8,9 +8,6 @@
   //   or jupyter plugins here -- jupyter is a no-op without a companion
   //   language plugin, and adding ruff-wasm back reintroduces a second,
   //   version-skewed Python formatter fighting the real ruff toolchain.
-  // - TypeScript/Svelte/CSS are owned by Prettier (npm run format) in
-  //   buttermilk/frontend/chat. Do not add dprint's typescript/malva plugins
-  //   here.
   // - Quarto (.qmd) and dbt (.sql) have no dprint plugin at all -- use a
   //   separate tool (e.g. quarto's own formatter, sqlfluff) for those.
   "excludes": [

@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Append-only fsspec JSONL/gzip observation sink and NULL-safe backfill key reader."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import posixpath
+import uuid
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Literal
+
+import anyio
+import fsspec
+from pydantic import BaseModel, ConfigDict
+
+from buttermilk.config import SinkConfig
+from buttermilk.schemas import Observation, ObservationKey, RunManifest
+
+
+class BackfillKeyFilter(BaseModel):
+    """Optional filter narrowing backfill key scans."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    endpoint_id: str | None = None
+    model_alias: str | None = None
+
+
+class ObservationSink:
+    """Append-only fsspec JSONL/gzip sink validating schema_version before atomic writes."""
+
+    def __init__(self, sink: str | Path | SinkConfig) -> None:
+        self.config = sink if isinstance(sink, SinkConfig) else SinkConfig(uri=str(sink))
+
+    @property
+    def uri(self) -> str:
+        return self.config.uri
+
+    def _storage_options(self) -> dict[str, Any]:
+        opts: dict[str, Any] = dict(self.config.storage_options)
+        if self.config.endpoint_url and self.config.uri.startswith("s3://"):
+            client_kwargs = dict(opts.get("client_kwargs", {}))  # type: ignore[arg-type]
+            client_kwargs.setdefault("endpoint_url", self.config.endpoint_url)
+            opts["client_kwargs"] = client_kwargs
+        return opts
+
+    def _fs_and_layout(self) -> tuple[Any, str, str | None, str]:
+        fs, root_path = fsspec.core.url_to_fs(self.config.uri, **self._storage_options())
+        lower = root_path.lower()
+        if lower.endswith(".jsonl.gz"):
+            base_dir = posixpath.dirname(root_path) or "."
+            filename = posixpath.basename(root_path)
+            stem = filename[: -len(".jsonl.gz")]
+            return fs, base_dir, stem, ".jsonl.gz"
+        if lower.endswith(".jsonl"):
+            base_dir = posixpath.dirname(root_path) or "."
+            filename = posixpath.basename(root_path)
+            stem = filename[: -len(".jsonl")]
+            return fs, base_dir, stem, ".jsonl"
+        return fs, root_path.rstrip("/"), None, ".jsonl.gz"
+
+    def _write_manifest_sync(self, manifest: RunManifest) -> str:
+        RunManifest.model_validate(manifest.model_dump(mode="python"))
+        fs, base_dir, _, _ = self._fs_and_layout()
+        manifest_path = posixpath.join(base_dir, "manifests", f"manifest_{manifest.manifest_id}.json")
+        fs.makedirs(posixpath.dirname(manifest_path), exist_ok=True)
+        payload = manifest.model_dump_json(indent=2) + "\n"
+        with fs.open(manifest_path, "wb") as fh:
+            fh.write(payload.encode("utf-8"))
+        return manifest_path
+
+    def _write_observations_sync(
+        self,
+        observations: Sequence[Observation],
+        *,
+        run_id: str | None,
+        shard_index: int,
+    ) -> str:
+        if not observations:
+            msg = "Cannot write empty observations batch"
+            raise ValueError(msg)
+
+        validated = [Observation.model_validate(obs.model_dump(mode="python")) for obs in observations]
+        resolved_run_id = run_id or validated[0].run_id
+        fs, base_dir, stem, ext = self._fs_and_layout()
+        uid = uuid.uuid4().hex[:8]
+        if stem is not None:
+            part_path = posixpath.join(base_dir, f"{stem}.{resolved_run_id}.part-{shard_index:04d}-{uid}{ext}")
+        else:
+            part_path = posixpath.join(base_dir, "observations", f"run_id={resolved_run_id}", f"part-{shard_index:04d}-{uid}{ext}")
+
+        fs.makedirs(posixpath.dirname(part_path), exist_ok=True)
+        lines = "".join(obs.model_dump_json() + "\n" for obs in validated).encode("utf-8")
+        with fs.open(part_path, "wb") as fh:
+            if ext.endswith(".gz"):
+                with gzip.GzipFile(fileobj=fh, mode="wb") as gz:
+                    gz.write(lines)
+            else:
+                fh.write(lines)
+        return part_path
+
+    def _candidate_part_paths(self, fs: Any, base_dir: str, stem: str | None) -> list[str]:
+        patterns: list[str]
+        if stem is not None:
+            patterns = [
+                posixpath.join(base_dir, f"{stem}.*.jsonl*"),
+                posixpath.join(base_dir, f"{stem}.jsonl*"),
+            ]
+        else:
+            patterns = [
+                posixpath.join(base_dir, "observations", "**", "*.jsonl*"),
+                posixpath.join(base_dir, "*.jsonl*"),
+            ]
+        found: list[str] = []
+        for pattern in patterns:
+            for path in fs.glob(pattern):
+                if path not in found and fs.isfile(path):
+                    found.append(path)
+        return sorted(found)
+
+    def read_observations_sync(
+        self,
+        *,
+        status: Literal["ok", "error"] | None = None,
+        run_id: str | None = None,
+    ) -> list[Observation]:
+        """Synchronously read and SemVer-validate all matching observations from the sink."""
+        fs, base_dir, stem, _ = self._fs_and_layout()
+        if not fs.exists(base_dir):
+            return []
+
+        results: list[Observation] = []
+        for path in self._candidate_part_paths(fs, base_dir, stem):
+            with fs.open(path, "rb") as fh:
+                raw_bytes = fh.read()
+            text = gzip.decompress(raw_bytes).decode("utf-8") if path.lower().endswith(".gz") else raw_bytes.decode("utf-8")
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                obs = Observation.model_validate(json.loads(line))
+                if status is not None and obs.status != status:
+                    continue
+                if run_id is not None and obs.run_id != run_id:
+                    continue
+                results.append(obs)
+        return results
+
+    def existing_keys_sync(self, query: BackfillKeyFilter | None = None) -> set[ObservationKey]:
+        """Return NULL-safe backfill keys for existing status='ok' observations."""
+        keys: set[ObservationKey] = set()
+        for obs in self.read_observations_sync(status="ok"):
+            if query is not None:
+                if query.endpoint_id is not None and obs.endpoint_id != query.endpoint_id:
+                    continue
+                if query.model_alias is not None and obs.model_alias != query.model_alias:
+                    continue
+            keys.add(obs.backfill_key)
+        return keys
+
+    async def write_manifest(self, manifest: RunManifest) -> str:
+        """Persist immutable RunManifest JSON once."""
+        return await anyio.to_thread.run_sync(self._write_manifest_sync, manifest)
+
+    async def write_observations(
+        self,
+        observations: Sequence[Observation],
+        *,
+        run_id: str | None = None,
+        shard_index: int = 0,
+    ) -> str:
+        """Validate and append observations to a new immutable part file."""
+        return await anyio.to_thread.run_sync(
+            lambda: self._write_observations_sync(observations, run_id=run_id, shard_index=shard_index),
+        )
+
+    async def read_observations(
+        self,
+        *,
+        status: Literal["ok", "error"] | None = None,
+        run_id: str | None = None,
+    ) -> list[Observation]:
+        """Read and SemVer-validate stored observations."""
+        return await anyio.to_thread.run_sync(
+            lambda: self.read_observations_sync(status=status, run_id=run_id),
+        )
+
+    async def existing_keys(self, query: BackfillKeyFilter | None = None) -> set[ObservationKey]:
+        """Return NULL-safe anti-join keys for existing valid observations."""
+        return await anyio.to_thread.run_sync(self.existing_keys_sync, query)
