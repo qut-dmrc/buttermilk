@@ -97,6 +97,7 @@ async def test_wrapper_llm_retries_and_preserves_http_status_error_raw_response(
 
     assert obs.status == "ok"
     assert attempts == 2
+    assert obs.attempt == 2
     assert obs.parsed_output == {"score": 1}
     assert obs.raw_response == {
         "id": "or-ok",

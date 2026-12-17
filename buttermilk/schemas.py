@@ -358,7 +358,8 @@ class Observation(BaseModel):
     criterion: str | None = None
     request_hash: str | None = None
     repeat_idx: int = Field(ge=0)
-    # No longer written: retries now happen inside the HTTP client (httpx-retries). Kept so rows from earlier runs load.
+    # Tries made, read from httpx-retries on the final response of an LLM call; None when no response arrived and for
+    # http_endpoint callables, whose responses the callable owns.
     attempt: int | None = Field(default=None, ge=1)
     status: Literal["ok", "error"]
     raw_response: dict[str, Any] | list[Any] | str | None = None

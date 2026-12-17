@@ -60,7 +60,17 @@ async def test_429_retry_after_is_honoured_then_success(tmp_path: Path) -> None:
     assert len(srv.requests) == 2
     assert elapsed >= 0.9, f"Retry-After: 1 was not honoured (retried after {elapsed:.3f}s)"
     assert res.ok_count == 1
+    assert obs[0].attempt == 2
     assert obs[0].raw_response == ok
+
+
+async def test_500_is_retried_then_success(tmp_path: Path) -> None:
+    ok = chat_completion("fine")
+    with serve(_sequence(Reply.json({"error": {"message": "internal"}}, status=500), Reply.json(ok))) as srv:
+        res, obs = await _collect_one(tmp_path, srv.base_url)
+    assert len(srv.requests) == 2
+    assert res.ok_count == 1
+    assert obs[0].attempt == 2
 
 
 async def test_retryable_status_exhausts_then_records_terminal_error_with_wire_body(tmp_path: Path) -> None:
@@ -73,6 +83,7 @@ async def test_retryable_status_exhausts_then_records_terminal_error_with_wire_b
     assert res.ok_count == 0
     (o,) = obs
     assert o.status == "error"
+    assert o.attempt == FAST_BACKOFF.max_attempts
     assert o.error_type == "HTTPStatusError"
     assert str(status) in (o.error_message or "")
     assert o.raw_response == body
@@ -101,6 +112,17 @@ async def test_read_timeout_is_recorded_as_error(tmp_path: Path) -> None:
     assert res.error_count == 1
     assert obs[0].status == "error"
     assert obs[0].error_type == "ReadTimeout"
+    assert obs[0].attempt is None  # no response arrived
+
+
+async def test_read_timeout_then_success_records_two_attempts(tmp_path: Path) -> None:
+    backoff = BackoffConfig(initial_delay_s=0.01, max_delay_s=0.02, max_attempts=2, timeout_s=0.2)
+    ok = chat_completion("on time")
+    with serve(_sequence(Reply.json(chat_completion("late"), delay_s=0.6), Reply.json(ok))) as srv:
+        res, obs = await _collect_one(tmp_path, srv.base_url, endpoint=_endpoint(srv.base_url, backoff=backoff))
+    assert res.ok_count == 1
+    assert obs[0].attempt == 2
+    assert obs[0].raw_response == ok
 
 
 async def test_default_timeout_tolerates_slow_llm_responses(tmp_path: Path) -> None:
