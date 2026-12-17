@@ -340,6 +340,13 @@ class CollectConfig(BaseModel):
             if ep.params is None and self.params is None:
                 msg = f"Endpoint {ep.id!r} is missing explicit GenerationParams ('params')"
                 raise ValueError(msg)
+        id_field = self.corpus.id_field if isinstance(self.corpus, CorpusConfig) else "record_id"
+        if id_field in self.reference_fields:
+            msg = (
+                f"id_field {id_field!r} cannot also be listed in reference_fields: the record id is sent to every "
+                "endpoint (e.g. via {{ record_id }}) and written to every output, so it cannot hold a hidden label"
+            )
+            raise ValueError(msg)
         validate_env_syntax(self.corpus.model_dump() if isinstance(self.corpus, CorpusConfig) else self.corpus)
         validate_env_syntax(self.sink.model_dump() if isinstance(self.sink, SinkConfig) else self.sink)
         return self

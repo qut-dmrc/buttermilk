@@ -222,6 +222,9 @@ def strip_reference_fields(
         raise ValueError(msg)
 
     forbidden = set(reference_fields)
+    if id_field in forbidden:
+        msg = f"id_field {id_field!r} cannot also be listed in reference_fields: the record id is sent to every endpoint and written to every output"
+        raise ValueError(msg)
     if content_field in forbidden:
         msg = f"content_field {content_field!r} cannot also be listed in reference_fields"
         raise ValueError(msg)

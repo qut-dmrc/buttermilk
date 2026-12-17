@@ -13,6 +13,7 @@ import pytest
 
 import buttermilk
 from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Record
+from buttermilk.schemas import strip_reference_fields
 from tests.wire_server import Reply, chat_completion, serve
 
 pytestmark = pytest.mark.anyio
@@ -171,3 +172,20 @@ async def test_http_endpoint_callable_never_sees_reference_fields(tmp_path: Path
     )
     assert res.ok_count == 3
     _assert_no_gold([s.encode() for s in seen])
+
+
+@pytest.mark.parametrize("source", ["records", "corpus_default_id", "corpus_custom_id"])
+async def test_id_field_listed_as_a_reference_field_is_rejected(tmp_path: Path, source: str) -> None:
+    """The record id reaches the provider ({{ record_id }}) and every output, so it can never be a hidden label."""
+    corpus = _write_jsonl(tmp_path / "c.jsonl", [{"doc": "a", "record_id": "a", "content": "x"}])
+    kwargs: dict[str, Any]
+    if source == "records":
+        kwargs = {"records": [Record(record_id="a", content="x")], "reference_fields": ["record_id"]}
+    elif source == "corpus_default_id":
+        kwargs = {"corpus": str(corpus), "reference_fields": ["record_id"]}
+    else:
+        kwargs = {"corpus": buttermilk.CorpusConfig(uri=str(corpus), id_field="doc"), "reference_fields": ["doc"]}
+    with pytest.raises(ValueError, match="id_field"):
+        await buttermilk.collect(endpoints=[_endpoint("http://127.0.0.1:9")], sink=tmp_path / "o.jsonl", dry_run=True, **kwargs)
+    with pytest.raises(ValueError, match="id_field"):
+        strip_reference_fields({"doc": "a", "content": "x"}, ["doc"], id_field="doc")
