@@ -117,6 +117,135 @@ async def test_missing_prompt_file_fails_instead_of_sending_the_path_as_the_prom
         assert srv.requests == []
 
 
+@pytest.mark.parametrize("site", ["system_prompt", "prompts", "criteria", "endpoint_system_prompt"])
+@pytest.mark.parametrize("text", ["Use the codebook in codebook.md", "Rate yes/no using rubric.txt as the guide.", "clarity"])
+async def test_one_line_prose_mentioning_a_file_is_literal_text(tmp_path: Path, site: str, text: str) -> None:
+    """Strings with whitespace (or bare words with no separator or prompt suffix) are prompt text, not path typos."""
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        res = await buttermilk.collect(
+            records=[Record(record_id="a", content="hello")], sink=tmp_path / "obs.jsonl", **_site_kwargs(site, text, srv.base_url)
+        )
+        body = srv.requests[0].json()
+    assert res.ok_count == 1
+    sent = body["messages"][-1]["content"] if site == "prompts" else body["messages"][0]["content"]
+    assert text in sent
+
+
+@pytest.mark.parametrize("site", ["system_prompt", "prompts", "criteria", "endpoint_system_prompt"])
+@pytest.mark.parametrize("typo", ["prompts/judge", "prompts\\judge", "judge.md"])
+async def test_whitespace_free_path_typo_without_a_file_fails(tmp_path: Path, site: str, typo: str) -> None:
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        with pytest.raises(FileNotFoundError, match="Prompt/criterion file not found"):
+            await buttermilk.collect(
+                records=[Record(record_id="a", content="hello")], sink=tmp_path / "obs.jsonl", dry_run=True, **_site_kwargs(site, typo, srv.base_url)
+            )
+        assert srv.requests == []
+
+
+@pytest.mark.parametrize("site", ["system_prompt", "prompts", "criteria", "endpoint_system_prompt"])
+async def test_existing_file_wins_even_when_its_name_has_spaces(tmp_path: Path, site: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "My Prompts").mkdir()
+    (tmp_path / "My Prompts" / "judge prompt").write_text("FILE CONTENT {{ content }}", encoding="utf-8")
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        await buttermilk.collect(
+            records=[Record(record_id="a", content="hello")],
+            sink=tmp_path / "obs.jsonl",
+            **_site_kwargs(site, "My Prompts/judge prompt", srv.base_url),
+        )
+        body = srv.requests[0].json()
+    sent = json.dumps(body["messages"])
+    assert "FILE CONTENT" in sent
+    assert "My Prompts/judge prompt" not in sent
+
+
+# Literal prompt text the OS cannot treat as a path. Pathlib's is_file() raises ENAMETOOLONG for these on
+# Python 3.11-3.13 instead of returning False, so a long inline prompt used to crash collect(dry_run=True).
+_LONG_MULTILINE = "".join(f"Rule {i}: " + "judge the text against the policy carefully " * 8 + "\n" for i in range(9))
+_LONG_SINGLE_LINE = "Classify the item against the policy and explain briefly. " * 55
+_WITH_NUL = "Be brief.\x00 Answer in one word."
+_LITERAL_VALUES = {"long_multiline": _LONG_MULTILINE, "long_single_line": _LONG_SINGLE_LINE, "embedded_nul": _WITH_NUL}
+_TEXT_SITES = ["system_prompt", "prompts", "criteria", "endpoint_system_prompt"]
+
+
+def _site_kwargs(site: str, value: str, base_url: str) -> dict[str, Any]:
+    if site == "endpoint_system_prompt":
+        return {"endpoints": [_endpoint(base_url, system_prompt=value)]}
+    kwargs: dict[str, Any] = {"endpoints": [_endpoint(base_url)]}
+    kwargs[site] = [value] if site in {"prompts", "criteria"} else value
+    return kwargs
+
+
+def test_long_literals_really_exceed_os_name_limits() -> None:
+    """Guard the fixtures: each long value has a single path component longer than NAME_MAX (255 on common filesystems)."""
+    for value in (_LONG_MULTILINE, _LONG_SINGLE_LINE):
+        assert len(value) > 2500
+        assert max(len(part) for part in value.split("/")) > 255
+    assert "\n" in _LONG_MULTILINE
+    assert "\n" not in _LONG_SINGLE_LINE
+
+
+@pytest.mark.parametrize("kind", sorted(_LITERAL_VALUES))
+@pytest.mark.parametrize("site", _TEXT_SITES)
+async def test_literal_prompt_text_that_cannot_be_a_path_is_sent_verbatim(tmp_path: Path, site: str, kind: str) -> None:
+    value = _LITERAL_VALUES[kind]
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        kwargs = _site_kwargs(site, value, srv.base_url)
+        dry = await buttermilk.collect(records=[Record(record_id="a", content="hello")], sink=tmp_path / "dry.jsonl", dry_run=True, **kwargs)
+        assert dry.pending_count == 1
+        res = await buttermilk.collect(records=[Record(record_id="a", content="hello")], sink=tmp_path / "obs.jsonl", **kwargs)
+        body = srv.requests[0].json()
+    assert res.ok_count == 1
+    sent = body["messages"][-1]["content"] if site == "prompts" else body["messages"][0]["content"]
+    assert value.strip() in sent
+
+
+@pytest.mark.parametrize("site", _TEXT_SITES)
+async def test_long_path_like_value_fails_as_a_missing_file_not_an_os_error(tmp_path: Path, site: str) -> None:
+    value = "a" * 3000 + ".md"
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        with pytest.raises(FileNotFoundError, match="Prompt/criterion file not found") as excinfo:
+            await buttermilk.collect(
+                records=[Record(record_id="a", content="hello")], sink=tmp_path / "obs.jsonl", dry_run=True, **_site_kwargs(site, value, srv.base_url)
+            )
+        assert srv.requests == []
+    assert "too long" in str(excinfo.value)
+
+
+async def test_overlong_output_schema_path_fails_as_missing_not_as_an_os_error(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match=r"Output schema path not found.*too long"):
+        await buttermilk.collect(
+            records=[Record(record_id="a", content="hello")],
+            endpoints=[_endpoint("http://127.0.0.1:9")],
+            sink=tmp_path / "obs.jsonl",
+            output_schema="schemas/" + "s" * 3000 + ".json",
+            dry_run=True,
+        )
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="POSIX permission bits; root bypasses them")
+@pytest.mark.parametrize("name", ["system.md", "system_prompt_without_suffix"])
+@pytest.mark.parametrize("site", _TEXT_SITES)
+async def test_unreadable_prompt_file_fails_loudly(tmp_path: Path, site: str, name: str) -> None:
+    """A real prompt file the process may not stat must raise PermissionError, never be sent as its own path."""
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / name).write_text("Real prompt text.", encoding="utf-8")
+    locked.chmod(0o000)
+    try:
+        with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+            with pytest.raises(PermissionError):
+                await buttermilk.collect(
+                    records=[Record(record_id="a", content="hello")],
+                    sink=tmp_path / "obs.jsonl",
+                    dry_run=True,
+                    **_site_kwargs(site, str(locked / name), srv.base_url),
+                )
+            assert srv.requests == []
+    finally:
+        locked.chmod(0o755)
+
+
 async def test_yaml_relative_paths_resolve_against_config_dir_including_sink(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     study = tmp_path / "study"
     (study / "prompts").mkdir(parents=True)

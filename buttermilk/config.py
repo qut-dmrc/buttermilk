@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import csv
+import errno
 import gzip
 import io
 import json
 import os
 import re
+import stat
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -307,22 +309,58 @@ def export_config_schema(output_path: str | Path | None = None) -> dict[str, Any
 _PROMPT_FILE_SUFFIXES = frozenset({".md", ".txt", ".j2", ".jinja", ".jinja2", ".prompt", ".json", ".yaml", ".yml"})
 
 
+# A value containing any of these is always literal text and is never stat()ed: multi-line text is a prompt, and
+# no filesystem accepts NUL in a name.
+_NEVER_IN_A_PATH = ("\n", "\r", "\x00")
+# stat() errnos meaning "the OS rejects this name", not "this file is unreadable": the value cannot name a file.
+_NAME_REJECTED_ERRNOS = frozenset({errno.ENAMETOOLONG, errno.EINVAL})
+
+
 def _looks_like_file_reference(value: str) -> bool:
-    """True for a single-line string ending in a prompt-file suffix that is not itself a Jinja template."""
-    if "\n" in value or "{{" in value or "{%" in value:
+    """True if a value that names no existing file must have been meant as one, so it fails instead of being sent.
+
+    Only whitespace-free, non-template strings qualify, and only when they contain a path separator or end in a
+    prompt-file suffix: ``prompts/judge`` and ``judge.md`` are path typos, while ``Use the codebook in codebook.md``
+    and the bare criterion ``clarity`` are literal text.
+    """
+    if any(ch.isspace() or ch == "\x00" for ch in value) or "{{" in value or "{%" in value:
         return False
-    return Path(value).suffix.lower() in _PROMPT_FILE_SUFFIXES
+    return "/" in value or "\\" in value or Path(value).suffix.lower() in _PROMPT_FILE_SUFFIXES
+
+
+def _regular_file_status(candidate: Path) -> tuple[bool, str | None]:
+    """Return (is_regular_file, os_rejection_reason) without pathlib's version-dependent error swallowing.
+
+    Absent paths are (False, None); names the OS rejects outright (too long, invalid) are (False, reason).
+    Every other OSError, e.g. PermissionError on a real prompt directory, propagates.
+    """
+    try:
+        st = candidate.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False, None
+    except OSError as exc:
+        if exc.errno in _NAME_REJECTED_ERRNOS:
+            return False, exc.strerror or errno.errorcode.get(exc.errno or 0, "rejected")
+        raise
+    return stat.S_ISREG(st.st_mode), None
 
 
 def _resolve_existing_file(value: str, base_dir: Path | None) -> Path | None:
+    if any(ch in value for ch in _NEVER_IN_A_PATH):
+        return None
     candidate = Path(value)
-    if not candidate.is_absolute() and base_dir is not None and (base_dir / candidate).is_file():
-        return base_dir / candidate
-    if candidate.is_file():
-        return candidate
+    searched = [base_dir / candidate] if not candidate.is_absolute() and base_dir is not None else []
+    searched.append(candidate)
+    rejection: str | None = None
+    for path in searched:
+        is_file, reason = _regular_file_status(path)
+        if is_file:
+            return path
+        rejection = rejection or reason
     if _looks_like_file_reference(value):
         where = f" (looked in {base_dir} and the working directory)" if base_dir is not None else ""
-        msg = f"Prompt/criterion file not found: {value!r}{where}. Refusing to send the path itself as prompt text."
+        why = f" The OS rejected the name: {rejection}." if rejection else ""
+        msg = f"Prompt/criterion file not found: {value!r}{where}.{why} Refusing to send the path itself as prompt text."
         raise FileNotFoundError(msg)
     return None
 
@@ -352,10 +390,12 @@ def resolve_output_schema(value: str | Path | dict[str, Any] | None, *, base_dir
     if isinstance(value, dict):
         return value
     candidate = Path(value)
-    if not candidate.is_absolute() and base_dir is not None and (base_dir / candidate).is_file():
+    if not candidate.is_absolute() and base_dir is not None and _regular_file_status(base_dir / candidate)[0]:
         candidate = base_dir / candidate
-    if not candidate.is_file():
-        msg = f"Output schema path not found: {value!r}"
+    is_file, rejection = _regular_file_status(candidate)
+    if not is_file:
+        why = f" (the OS rejected the name: {rejection})" if rejection else ""
+        msg = f"Output schema path not found: {value!r}{why}"
         raise FileNotFoundError(msg)
     loaded = json.loads(candidate.read_text(encoding="utf-8"))
     if not isinstance(loaded, dict):
