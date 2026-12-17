@@ -3,12 +3,17 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from buttermilk import Observation, ObservationRecordRef, ObservationSink, SinkConfig
+from buttermilk.runner import _StreamingObservationWriter
+from tests.wire_server import Reply, chat_completion, serve
 
 
 def _obs(record_id: str, run_id: str) -> Observation:
@@ -57,3 +62,54 @@ def test_run_ids_that_would_break_part_naming_are_rejected(tmp_path: Path, run_i
 def test_endpoint_url_on_unsupported_protocol_fails_loudly() -> None:
     with pytest.raises(ValueError, match="endpoint_url"):
         ObservationSink(SinkConfig(uri="memory://x/obs.jsonl", endpoint_url="http://127.0.0.1:1"))._fs_and_layout()
+
+
+_POSIX_NON_ROOT = pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="POSIX permission bits; root bypasses them")
+
+
+@_POSIX_NON_ROOT
+@pytest.mark.anyio
+async def test_failed_sink_write_keeps_the_batch_for_the_next_flush(tmp_path: Path) -> None:
+    """A transient write failure must not drop observations that were already paid for."""
+    sink_dir = tmp_path / "out"
+    sink_dir.mkdir()
+    writer = _StreamingObservationWriter(ObservationSink(sink_dir / "obs.jsonl"), run_id="run1", shard_index=0, max_buffer=10, max_age_s=60)
+    await writer.add(_obs("a", "run1"))
+    await writer.add(_obs("b", "run1"))
+    sink_dir.chmod(0o555)
+    try:
+        with pytest.raises(PermissionError):
+            await writer.flush()
+    finally:
+        sink_dir.chmod(0o755)
+    await writer.flush()
+    assert sorted(o.record_id for o in ObservationSink(sink_dir / "obs.jsonl").read_observations_sync()) == ["a", "b"]
+    assert writer.written == 2
+
+
+@_POSIX_NON_ROOT
+def test_cli_names_the_sink_error_instead_of_an_exception_group(tmp_path: Path) -> None:
+    (tmp_path / "corpus.jsonl").write_text('{"record_id": "r0", "content": "x"}\n', encoding="utf-8")
+    out = tmp_path / "out"
+    (out / "manifests").mkdir(parents=True)
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        cfg = tmp_path / "buttermilk.yaml"
+        cfg.write_text(
+            f"corpus: corpus.jsonl\nsink: out/obs.jsonl\nparams: {{temperature: 0.0, max_tokens: 8}}\n"
+            f'endpoints:\n  - {{id: m, model: vendor/m, base_url: "{srv.base_url}"}}\n',
+            encoding="utf-8",
+        )
+        out.chmod(0o555)  # manifests/ stays writable; observation parts cannot be created
+        try:
+            proc = subprocess.run(
+                [str(Path(sys.executable).parent / "buttermilk"), "collect", "--config", str(cfg)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        finally:
+            out.chmod(0o755)
+    assert proc.returncode == 1, proc.stderr
+    assert "Error: PermissionError" in proc.stderr
+    assert "ExceptionGroup" not in proc.stderr
