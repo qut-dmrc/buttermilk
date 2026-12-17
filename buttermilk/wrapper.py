@@ -283,7 +283,7 @@ def build_http_client(
     retry = _Retry(
         total=policy.max_attempts - 1,
         allowed_methods=[*Retry.RETRYABLE_METHODS, "POST"],
-        status_forcelist=[408, 429, 500, 502, 503, 504],
+        status_forcelist=[408, 429, 500, 502, 503, 504, 529],  # 529: "overloaded" (Anthropic)
         backoff_factor=policy.initial_delay_s,
         backoff_jitter=0.5,
         total_timeout=policy.max_wait_s,

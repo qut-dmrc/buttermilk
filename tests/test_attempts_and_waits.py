@@ -106,6 +106,14 @@ async def test_rate_limits_do_not_use_up_the_tries_for_server_errors(tmp_path: P
     assert (obs.failed_attempts or [])[-1].wait_s is None
 
 
+async def test_overloaded_529_is_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]) -> None:
+    overloaded = Reply.json({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}, status=529)
+    with serve(_sequence(overloaded, Reply.json(chat_completion("fine")))) as srv:
+        obs = await _one(tmp_path, srv.base_url, BackoffConfig(max_attempts=2), monkeypatch)
+    assert (obs.status, obs.attempt) == ("ok", 2)
+    assert [a.http_status for a in obs.failed_attempts or []] == [529]
+
+
 async def test_a_timeout_then_a_refusal_keeps_both_on_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float], capsys: pytest.CaptureFixture[str]
 ) -> None:
