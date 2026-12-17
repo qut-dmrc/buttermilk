@@ -23,5 +23,5 @@ Model selection, prompt templates, and generation parameters (`temperature`, `ma
 ## Testing and Dependency Discipline
 
 - Manage Python (`>=3.11` target) environments with `uv` (`uv sync --locked --group dev`).
-- Use `httpx.MockTransport` and boundary-only mocks (network, `fsspec` storage, OIDC/env, subprocess/MCP, clock); never mock internal `buttermilk` logic.
+- Use `httpx.MockTransport` and boundary-only mocks (network, `fsspec` storage, OIDC/env, subprocess, clock); never mock internal `buttermilk` logic.
 - Follow `.agent/rules/general-tools.md`, `.agent/rules/config.md`, `.agent/rules/techstack.md`, `.agent/rules/STYLE.md`, and `.agent/rules/tests.md`.

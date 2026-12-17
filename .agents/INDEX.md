@@ -7,7 +7,7 @@ Verified file map for agents working in the `buttermilk` repository. `.agent/rul
 - `.agent/CORE.md`: Core repository invariants (path discovery, fail-loud errors, researcher-explicit parameters, testing boundaries).
 - `.agent/rules/general-tools.md`: Build general tools, never features for one client or project; simplicity and generalisability first.
 - `.agent/rules/config.md`: v2.0 Python-first entrypoint (`buttermilk.collect(...)`), single flat `buttermilk.yaml` (`extra="forbid"`, `$schema`), ephemeral `${ENV_VAR}`/OIDC secrets, OpenRouter-default adapter, and `RunManifest` rules.
-- `.agent/rules/techstack.md`: v2.0 dependency stack (generic `httpx` Observable API Wrapper, `fsspec` JSONL, `opentelemetry-api` + `structlog`), thin plumbing extras (`[s3]`, `[gcs]`, `[otel]`, `[dlt]`, `[mcp]`), batch deferral, and zero-compatibility cuts from 0.x.
+- `.agent/rules/techstack.md`: v2.0 dependency stack (generic `httpx` Observable API Wrapper, `fsspec` JSONL, `opentelemetry-api` + `structlog`), thin plumbing extras (`[s3]`, `[gcs]`, `[otel]`), batch deferral, and zero-compatibility cuts from 0.x.
 - `.agent/rules/STYLE.md`: Observation/evaluation separation, verbatim `raw_response`, `reference_fields` stripping, logging, and formatting conventions.
 - `.agent/rules/tests.md`: v2.0 testing standards (`--dry-run`, `httpx.MockTransport`, `reference_fields` stripping, verbatim `raw_response` JSONL persistence, prefix-clean `cache_control` ordering, loud error accounting).
 - `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`: Root entry points importing `.agent/CORE.md`.

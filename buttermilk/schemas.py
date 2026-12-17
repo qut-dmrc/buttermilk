@@ -362,7 +362,9 @@ class Observation(BaseModel):
     criterion: str | None = None
     request_hash: str | None = None
     repeat_idx: int = Field(ge=0)
-    attempt: int = Field(ge=1)
+    # Tries made, read from httpx-retries on the final response of an LLM call; None when no response arrived and for
+    # http_endpoint callables, whose responses the callable owns.
+    attempt: int | None = Field(default=None, ge=1)
     status: Literal["ok", "error"]
     raw_response: dict[str, Any] | list[Any] | str | None = None
     parsed_output: dict[str, Any] | None = None

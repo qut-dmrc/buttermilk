@@ -174,7 +174,11 @@ class GenerationParams(BaseModel):
 
 
 class BackoffConfig(BaseModel):
-    """Operational retry/backoff policy."""
+    """Operational retry policy, applied by httpx-retries in the HTTP client, plus the per-request timeout.
+
+    max_attempts counts the first try; the wait before retry n is up to initial_delay_s * 2**(n-1) (full jitter) or the
+    server's Retry-After, and never more than max_delay_s.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -274,40 +278,6 @@ class LLMEndpoint(BaseModel):
         return self.chat_url if self.chat_url is not None else self.base_url
 
 
-class MCPServerConfig(BaseModel):
-    """Out-of-process MCP (2026-07-28) server specification."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    transport: Literal["stdio", "streamable_http"]
-    command: str | None = None
-    args: list[str] = Field(default_factory=list)
-    url: str | None = None
-    headers: dict[str, str] = Field(default_factory=dict)
-    env: dict[str, str] = Field(default_factory=dict)
-
-    @model_validator(mode="after")
-    def _validate_transport_fields(self) -> MCPServerConfig:
-        if self.transport == "stdio":
-            if not self.command:
-                msg = "MCPServerConfig with transport='stdio' requires 'command'"
-                raise ValueError(msg)
-            if self.url is not None or self.headers:
-                msg = "MCPServerConfig with transport='stdio' forbids 'url' and 'headers'"
-                raise ValueError(msg)
-        else:
-            if not self.url:
-                msg = "MCPServerConfig with transport='streamable_http' requires 'url'"
-                raise ValueError(msg)
-            if self.command is not None or self.args or self.env:
-                msg = "MCPServerConfig with transport='streamable_http' forbids 'command', 'args', and 'env'"
-                raise ValueError(msg)
-        validate_env_syntax(self.url)
-        validate_env_syntax(self.headers)
-        validate_env_syntax(self.env)
-        return self
-
-
 class CollectConfig(BaseModel):
     """Top-level flat buttermilk.yaml schema."""
 
@@ -327,7 +297,6 @@ class CollectConfig(BaseModel):
     concurrency: int = Field(default=10, ge=1)
     backoff: BackoffConfig = Field(default_factory=BackoffConfig)
     endpoints: list[LLMEndpoint] = Field(min_length=1)
-    mcp_servers: dict[str, MCPServerConfig] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _validate_cross_fields(self) -> CollectConfig:

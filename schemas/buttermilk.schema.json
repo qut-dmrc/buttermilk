@@ -2,7 +2,7 @@
   "$defs": {
     "BackoffConfig": {
       "additionalProperties": false,
-      "description": "Operational retry/backoff policy.",
+      "description": "Operational retry policy, applied by httpx-retries in the HTTP client, plus the per-request timeout.\n\nmax_attempts counts the first try; the wait before retry n is up to initial_delay_s * 2**(n-1) (full jitter) or the\nserver's Retry-After, and never more than max_delay_s.",
       "properties": {
         "initial_delay_s": {
           "default": 1.0,
@@ -324,70 +324,6 @@
       "title": "LLMEndpoint",
       "type": "object"
     },
-    "MCPServerConfig": {
-      "additionalProperties": false,
-      "description": "Out-of-process MCP (2026-07-28) server specification.",
-      "properties": {
-        "transport": {
-          "enum": [
-            "stdio",
-            "streamable_http"
-          ],
-          "title": "Transport",
-          "type": "string"
-        },
-        "command": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Command"
-        },
-        "args": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Args",
-          "type": "array"
-        },
-        "url": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Url"
-        },
-        "headers": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "title": "Headers",
-          "type": "object"
-        },
-        "env": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "title": "Env",
-          "type": "object"
-        }
-      },
-      "required": [
-        "transport"
-      ],
-      "title": "MCPServerConfig",
-      "type": "object"
-    },
     "OpenRouterProviderConfig": {
       "additionalProperties": false,
       "description": "OpenRouter provider/ZDR routing policy.",
@@ -670,13 +606,6 @@
       "minItems": 1,
       "title": "Endpoints",
       "type": "array"
-    },
-    "mcp_servers": {
-      "additionalProperties": {
-        "$ref": "#/$defs/MCPServerConfig"
-      },
-      "title": "Mcp Servers",
-      "type": "object"
     }
   },
   "required": [
