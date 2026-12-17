@@ -174,18 +174,24 @@ class GenerationParams(BaseModel):
 
 
 class BackoffConfig(BaseModel):
-    """Operational retry policy, applied by httpx-retries in the HTTP client, plus the per-request timeout.
+    """How one endpoint's HTTP client waits, retries and times out.
 
-    max_attempts counts the first try; the wait before retry n is up to initial_delay_s * 2**(n-1) (full jitter) or the
-    server's Retry-After, and never more than max_delay_s.
+    Waits: a server's Retry-After is obeyed in full; without one, the wait starts at initial_delay_s and doubles. All
+    waits for one call share max_wait_s: when the next wait would overrun it, the response (a 429, say) or the error
+    is returned and saved at once, never sent early. 429s are limited by max_wait_s alone; 408, 5xx, timeouts and
+    network errors also by max_attempts, which counts the first try (a retried timeout may be billed again).
+
+    Time limits: connecting has connect_timeout_s; waiting for the answer has none unless read_timeout_s is set
+    (a non-streaming call sends nothing until the generation is finished). TCP keepalive notices a dead connection.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     initial_delay_s: float = Field(default=5.0, gt=0.0)
-    max_delay_s: float = Field(default=60.0, gt=0.0)
     max_attempts: int = Field(default=6, ge=1)
-    timeout_s: float = Field(default=300.0, gt=0.0)
+    max_wait_s: float = Field(default=600.0, gt=0.0)
+    connect_timeout_s: float = Field(default=30.0, gt=0.0)
+    read_timeout_s: float | None = Field(default=None, gt=0.0)
 
 
 class OpenRouterProviderConfig(BaseModel):

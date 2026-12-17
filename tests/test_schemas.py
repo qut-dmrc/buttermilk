@@ -241,7 +241,7 @@ def test_run_manifest_is_immutable() -> None:
         execution_env=ExecutionEnvMetadata(
             runner_type="local",
             concurrency=4,
-            backoff={"initial_delay_s": 1.0, "max_delay_s": 60.0, "max_attempts": 5},
+            backoff={"initial_delay_s": 1.0, "max_attempts": 5},
             python_version="3.11.2",
             os_platform="Linux",
         ),

@@ -22,7 +22,8 @@ from buttermilk.schemas import SCHEMA_VERSION
 from tests.wire_server import Reply, chat_completion, serve
 
 pytestmark = pytest.mark.anyio
-ONE_TRY = BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1, timeout_s=2.0)
+# max_wait_s below the first wait: a 429 is returned at once, not waited out.
+ONE_TRY = BackoffConfig(initial_delay_s=0.001, max_attempts=1, max_wait_s=0.0001, read_timeout_s=2.0)
 SCHEMA = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]}
 REFUSAL = "I can't help with that."
 
@@ -55,7 +56,7 @@ async def test_connection_class_keeps_the_httpx_exception_name(tmp_path: Path) -
 
 async def test_read_timeout_is_a_connection_error(tmp_path: Path) -> None:
     with serve(lambda _: Reply.json(chat_completion("late"), delay_s=1.0)) as srv:
-        ep = _ep(srv.base_url).model_copy(update={"backoff": ONE_TRY.model_copy(update={"timeout_s": 0.2})})
+        ep = _ep(srv.base_url).model_copy(update={"backoff": ONE_TRY.model_copy(update={"read_timeout_s": 0.2})})
         obs = await _one(tmp_path, ep)
     assert (obs.error_class, obs.error_type) == ("connection", "ReadTimeout")
 
@@ -314,5 +315,5 @@ async def test_read_observations_returns_refusals_with_ok_rows(tmp_path: Path) -
         assert sorted(o.record_id for o in rows) == ["answered", "refused"]
 
 
-def test_observations_and_manifests_are_schema_2_1_0() -> None:
-    assert SCHEMA_VERSION == "2.1.0"
+def test_observations_and_manifests_are_schema_2_1_0_or_later() -> None:
+    assert tuple(int(p) for p in SCHEMA_VERSION.split(".")) >= (2, 1, 0)

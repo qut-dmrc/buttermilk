@@ -22,7 +22,7 @@ def _ep(base_url: str, **kwargs: object) -> LLMEndpoint:
         model="vendor/m",
         base_url=base_url,
         params=GenerationParams(temperature=0.0, max_tokens=8),
-        backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1),
+        backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=1),
         **kwargs,  # type: ignore[arg-type]
     )
 

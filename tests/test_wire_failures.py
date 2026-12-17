@@ -16,7 +16,7 @@ from tests.wire_server import Reply, WireRequest, chat_completion, serve
 
 pytestmark = pytest.mark.anyio
 
-FAST_BACKOFF = BackoffConfig(initial_delay_s=0.01, max_delay_s=0.05, max_attempts=3)
+FAST_BACKOFF = BackoffConfig(initial_delay_s=0.01, max_attempts=3)
 
 
 def _endpoint(base_url: str, **kwargs: Any) -> LLMEndpoint:
@@ -53,7 +53,7 @@ def _sequence(*replies: Reply) -> Any:
 async def test_429_retry_after_is_honoured_then_success(tmp_path: Path) -> None:
     ok = chat_completion("fine")
     with serve(_sequence(Reply.json({"error": {"message": "slow down"}}, status=429, headers={"Retry-After": "1"}), Reply.json(ok))) as srv:
-        backoff = BackoffConfig(initial_delay_s=0.01, max_delay_s=5.0, max_attempts=3)
+        backoff = BackoffConfig(initial_delay_s=0.01, max_attempts=3)
         t0 = time.monotonic()
         res, obs = await _collect_one(tmp_path, srv.base_url, endpoint=_endpoint(srv.base_url, backoff=backoff))
         elapsed = time.monotonic() - t0
@@ -105,17 +105,18 @@ async def test_connection_reset_every_time_is_terminal_error(tmp_path: Path) -> 
 
 
 async def test_read_timeout_is_recorded_as_error(tmp_path: Path) -> None:
-    backoff = BackoffConfig(initial_delay_s=0.01, max_delay_s=0.02, max_attempts=2, timeout_s=0.2)
+    backoff = BackoffConfig(initial_delay_s=0.01, max_attempts=2, read_timeout_s=0.2)
     with serve(lambda _: Reply.json(chat_completion("late"), delay_s=0.6)) as srv:
         res, obs = await _collect_one(tmp_path, srv.base_url, endpoint=_endpoint(srv.base_url, backoff=backoff))
     assert res.error_count == 1
     assert obs[0].status == "error"
     assert obs[0].error_type == "ReadTimeout"
-    assert obs[0].attempt is None  # no response arrived
+    assert obs[0].attempt == 2  # both tries timed out; each is on record
+    assert [a.error_type for a in obs[0].failed_attempts or []] == ["ReadTimeout", "ReadTimeout"]
 
 
 async def test_read_timeout_then_success_records_two_attempts(tmp_path: Path) -> None:
-    backoff = BackoffConfig(initial_delay_s=0.01, max_delay_s=0.02, max_attempts=2, timeout_s=0.2)
+    backoff = BackoffConfig(initial_delay_s=0.01, max_attempts=2, read_timeout_s=0.2)
     ok = chat_completion("on time")
     with serve(_sequence(Reply.json(chat_completion("late"), delay_s=0.6), Reply.json(ok))) as srv:
         res, obs = await _collect_one(tmp_path, srv.base_url, endpoint=_endpoint(srv.base_url, backoff=backoff))
@@ -124,14 +125,16 @@ async def test_read_timeout_then_success_records_two_attempts(tmp_path: Path) ->
     assert obs[0].raw_response == ok
 
 
-async def test_default_timeout_tolerates_slow_llm_responses(tmp_path: Path) -> None:
-    """httpx's 5 s default would fail any generation slower than 5 s; the operational default must be generous."""
-    assert BackoffConfig().timeout_s >= 60.0
-    backoff = BackoffConfig(initial_delay_s=0.01, max_delay_s=0.02, max_attempts=1)
-    with serve(lambda _: Reply.json(chat_completion("slow but fine"))) as srv:
-        res, _ = await _collect_one(tmp_path, srv.base_url, endpoint=_endpoint(srv.base_url, backoff=backoff))
+async def test_waiting_for_the_answer_has_no_limit_by_default(tmp_path: Path) -> None:
+    """A non-streaming call sends nothing until the generation is done, so only connecting is time-limited."""
+    assert BackoffConfig().read_timeout_s is None
+    # Scaled down: the answer takes three times the connect limit, as a long generation outlasts any fixed limit.
+    backoff = BackoffConfig(initial_delay_s=0.01, max_attempts=1, connect_timeout_s=0.2)
+    with serve(lambda _: Reply.json(chat_completion("slow but fine"), delay_s=0.6)) as srv:
+        res, obs = await _collect_one(tmp_path, srv.base_url, endpoint=_endpoint(srv.base_url, backoff=backoff))
     assert res.ok_count == 1
-    assert res.manifest.endpoints["model_alias"].operational_policy["backoff"]["timeout_s"] == BackoffConfig().timeout_s
+    assert (obs[0].attempt, obs[0].failed_attempts) == (1, None)
+    assert res.manifest.endpoints["model_alias"].operational_policy["backoff"]["read_timeout_s"] is None
 
 
 async def test_truncated_body_terminal_error_has_no_fabricated_payload(tmp_path: Path) -> None:
@@ -246,7 +249,7 @@ async def test_raw_response_equals_wire_json_exactly_on_success(tmp_path: Path) 
 @pytest.mark.slow
 async def test_generation_slower_than_httpx_default_timeout_succeeds(tmp_path: Path) -> None:
     """Regression: the client used httpx's 5 s default timeout, so every generation slower than 5 s failed and was retried (and billed) repeatedly."""
-    backoff = BackoffConfig(initial_delay_s=0.01, max_delay_s=0.02, max_attempts=1)
+    backoff = BackoffConfig(initial_delay_s=0.01, max_attempts=1)
     with serve(lambda _: Reply.json(chat_completion("slow"), delay_s=6.0)) as srv:
         res, obs = await _collect_one(tmp_path, srv.base_url, endpoint=_endpoint(srv.base_url, backoff=backoff))
     assert res.ok_count == 1, obs[0].error_type

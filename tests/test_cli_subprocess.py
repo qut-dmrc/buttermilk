@@ -33,7 +33,7 @@ sink: out/obs.jsonl
 reference_fields: [gold]
 prompts: ["Item: {{{{ content }}}}"]
 params: {{ temperature: 0.0, max_tokens: 8 }}
-backoff: {{ initial_delay_s: 0.01, max_delay_s: 0.02, max_attempts: 2 }}
+backoff: {{ initial_delay_s: 0.01, max_attempts: 2 }}
 endpoints:
   - {{ id: model_alias, model: vendor/model_alias, base_url: "{base_url}", api_key: "${{BM_TEST_TOKEN}}" }}
 {extra}""",

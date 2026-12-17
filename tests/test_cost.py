@@ -30,7 +30,7 @@ pytestmark = pytest.mark.anyio
 VERTEX = "https://aiplatform.googleapis.com/v1/projects/proj/locations/global/endpoints/openapi"
 VERTEX_RAW = "https://us-central1-aiplatform.googleapis.com/v1/projects/proj/locations/us-central1/publishers/vendor/models/model-b:rawPredict"
 OPENROUTER = "https://openrouter.ai/api/v1"
-FAST = BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=3)
+FAST = BackoffConfig(initial_delay_s=0.001, max_attempts=3)
 
 # A genai-prices feed (v2 provider array) with round, known prices; model ids are generic placeholders.
 FEED = [

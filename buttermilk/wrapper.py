@@ -5,12 +5,18 @@ from __future__ import annotations
 
 import copy
 import json
+import random
+import socket
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import suppress
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 
+import anyio
 import httpx
 from httpx_retries import Retry, RetryTransport
 
@@ -19,10 +25,12 @@ from buttermilk.config import BackoffConfig, placeholder_values, redact, require
 from buttermilk.cost import ModelPricing, observation_cost
 from buttermilk.schemas import (
     ErrorClass,
+    FailedAttempt,
     Observation,
     ObservationRecordRef,
     Record,
     RunManifest,
+    SentRequest,
     assert_no_reference_fields,
 )
 from buttermilk.telemetry import get_logger, record_span
@@ -37,7 +45,6 @@ class _CapturedWireError(Exception):
         super().__init__(str(cause))
         self.raw_response = raw_response
         self.cause = cause
-        self.attempt = _attempt(response)
         self.response_headers = _response_headers(response)
 
 
@@ -46,10 +53,152 @@ def _response_headers(response: httpx.Response) -> dict[str, str]:
     return {name: value for name, value in response.headers.items() if name.lower() != "set-cookie"}
 
 
-def _attempt(response: httpx.Response) -> int | None:
-    """Tries made for this response, from the Retry that httpx-retries attaches to it; None if it did not go through RetryTransport."""
-    retry = response.extensions.get("retry")
-    return retry.attempts_made + 1 if isinstance(retry, Retry) else None
+def _decode_body(content: bytes) -> dict[str, Any] | list[Any] | str | None:
+    """A body as JSON when it is a JSON object or array, else its text (undecodable bytes escaped, never dropped)."""
+    if not content:
+        return None
+    with suppress(ValueError):
+        decoded = json.loads(content)
+        if isinstance(decoded, (dict, list)):
+            return decoded
+    return content.decode("utf-8", errors="backslashreplace")
+
+
+@dataclass
+class _CallLog:
+    """Every request and try one observation makes, noted by _RecordingTransport and _Retry as they happen."""
+
+    logger: Any
+    secrets: dict[str, str]
+    tries: int = 0
+    requests: list[SentRequest] = field(default_factory=list)
+    failed: list[FailedAttempt] = field(default_factory=list)
+    _request_index: dict[int, int] = field(default_factory=dict)
+    _by_outcome: dict[int, FailedAttempt] = field(default_factory=dict)
+
+    def tried(self, request: httpx.Request, started_at: datetime, outcome: httpx.Response | Exception) -> None:
+        self.tries += 1
+        if id(request) not in self._request_index:
+            self._request_index[id(request)] = len(self.requests)
+            url = redact(str(request.url.copy_with(query=None, fragment=None)), self.secrets)
+            self.requests.append(SentRequest(method=request.method, url=url, body=_decode_body(request.content)))
+        index = self._request_index[id(request)]
+        if isinstance(outcome, httpx.Response):
+            if outcome.status_code < 400:
+                return
+            headers = {name: redact(value, self.secrets) for name, value in _response_headers(outcome).items()}
+            failed = FailedAttempt(
+                request=index, started_at=started_at, http_status=outcome.status_code, response_headers=headers, body=_decode_body(outcome.content)
+            )
+            message = _platform_message(failed.body if not isinstance(failed.body, list) else None)
+        else:
+            message = redact(str(outcome), self.secrets)
+            failed = FailedAttempt(request=index, started_at=started_at, error_type=type(outcome).__name__, error_message=message)
+        self.failed.append(failed)
+        self._by_outcome[id(outcome)] = failed
+        self.logger.warning("attempt_failed", try_number=self.tries, http_status=failed.http_status, error_type=failed.error_type, message=message)
+
+    def waited(self, outcome: httpx.Response | Exception, wait_s: float) -> None:
+        if (failed := self._by_outcome.get(id(outcome))) is not None:
+            failed.wait_s = wait_s
+
+
+_CALL_LOG: ContextVar[_CallLog | None] = ContextVar("buttermilk_call_log", default=None)
+_sleep = anyio.sleep  # the clock, replaced in tests
+
+
+class _RecordingTransport(httpx.AsyncBaseTransport):
+    """Sits under the retry layer, so it sees every try: reads each response in full and notes it on the call's log."""
+
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        log, started_at = _CALL_LOG.get(), datetime.now(tz=UTC)
+        try:
+            response = await self._inner.handle_async_request(request)
+            await response.aread()
+        except Exception as exc:
+            if log is not None:
+                log.tried(request, started_at, exc)
+            raise
+        if log is not None:
+            log.tried(request, started_at, response)
+        return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+class _StopRetrying(Exception):  # noqa: N818 - carries the response to hand back, not an error
+    def __init__(self, response: httpx.Response) -> None:
+        super().__init__()
+        self.response = response
+
+
+class _Retry(Retry):
+    """httpx-retries, changed where it does not do what we need; it still decides what is retryable and parses Retry-After.
+
+    - A server's Retry-After is obeyed in full (the library caps it at max_backoff_wait). Without one, each wait is
+      initial_delay_s plus everything waited so far, so the total doubles (jittered): 5, 10, 20, 40 s ...
+    - 429s do not use up `total`, the retries for 408, 5xx, timeouts and network errors (a retried timeout may be
+      billed again); they are limited by the wait budget alone.
+    - When the next wait would overrun the budget (total_timeout), the response or error is handed back at once. The
+      library would shorten the wait to what is left and send before the server allowed.
+    """
+
+    def is_exhausted(self) -> bool:
+        return False  # decided in asleep, where the failed response is known
+
+    async def asleep(self, response: httpx.Response | Exception) -> None:
+        log = _CALL_LOG.get()
+        if isinstance(response, httpx.Response) and response.status_code == 429:
+            self.attempts_made -= 1  # undo increment(): rate limits spend only the wait budget
+        elif self.attempts_made > self.total:
+            self._stop(response, log, reason="max_attempts")
+        wait = self._next_wait(response)
+        if self.total_timeout is not None and self.elapsed_sleep + wait > self.total_timeout:
+            self._stop(response, log, reason="max_wait_s", wait_s=wait, waited_s=self.elapsed_sleep)
+        if log is not None:
+            log.waited(response, wait)
+        await _sleep(wait)
+        self.elapsed_sleep += wait
+
+    def _next_wait(self, response: httpx.Response | Exception) -> float:
+        retry_after = response.headers.get("Retry-After", "").strip() if isinstance(response, httpx.Response) else ""
+        with suppress(ValueError):
+            if retry_after and (seconds := self.parse_retry_after(retry_after)) > 0:
+                return seconds
+        return (self.backoff_factor + self.elapsed_sleep) * random.uniform(1 - self.backoff_jitter, 1)
+
+    @staticmethod
+    def _stop(response: httpx.Response | Exception, log: _CallLog | None, *, reason: str, **detail: float) -> None:
+        if log is not None:
+            log.logger.warning("retry_stopped", reason=reason, **detail)
+        if isinstance(response, Exception):
+            raise response
+        raise _StopRetrying(response)
+
+
+class _RetryTransport(RetryTransport):
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        try:
+            return await super().handle_async_request(request)
+        except _StopRetrying as stop:
+            return stop.response
+
+
+# TCP keepalive notices a connection whose peer has gone silently (no data, no close) while we wait for a long
+# generation: after 60 s idle, probes every 15 s, dropped after 4 unanswered (about 2 minutes). Options the platform
+# lacks are skipped; SO_KEEPALIVE alone falls back to the OS's own timings.
+_KEEPALIVE = [
+    (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+    *(
+        (socket.IPPROTO_TCP, getattr(socket, name), value)
+        for name, value in (("TCP_KEEPIDLE", 60), ("TCP_KEEPINTVL", 15), ("TCP_KEEPCNT", 4))
+        if hasattr(socket, name)
+    ),
+]
 
 
 def _decode_wire_body(response: httpx.Response) -> dict[str, Any] | list[Any] | str:
@@ -118,20 +267,23 @@ def classify_error(exc: Exception) -> ErrorInfo:
 def build_http_client(
     *, headers: dict[str, str], policy: BackoffConfig, concurrency: int, transport: httpx.AsyncBaseTransport | None = None
 ) -> httpx.AsyncClient:
-    """Create an AsyncClient that retries through httpx-retries, with the policy's timeout and a pool sized to concurrency.
+    """Create an AsyncClient that retries 408/429/5xx, timeouts and network errors (POST included) as BackoffConfig says.
 
-    httpx-retries retries 408/429/500/502/503/504 and connect/read timeouts and network errors (POST included here), honours
-    Retry-After up to max_delay_s, and hands back the last response or the original httpx exception once retries run out.
+    Layers: httpx-retries (as _Retry) over _RecordingTransport over the network. Connecting has a time limit; waiting
+    for the answer has none unless read_timeout_s is set; waiting for a free connection in our own pool never times out.
     """
-    retry = Retry(
+    retry = _Retry(
         total=policy.max_attempts - 1,
         allowed_methods=[*Retry.RETRYABLE_METHODS, "POST"],
         status_forcelist=[408, 429, 500, 502, 503, 504],
-        backoff_factor=policy.initial_delay_s / 2,  # first wait is at most initial_delay_s, then doubles (full jitter)
-        max_backoff_wait=policy.max_delay_s,
+        backoff_factor=policy.initial_delay_s,
+        backoff_jitter=0.5,
+        total_timeout=policy.max_wait_s,
     )
-    inner = transport or httpx.AsyncHTTPTransport(limits=httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency))
-    return httpx.AsyncClient(headers=headers, timeout=httpx.Timeout(policy.timeout_s), transport=RetryTransport(transport=inner, retry=retry))
+    limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)
+    inner = transport or httpx.AsyncHTTPTransport(limits=limits, socket_options=_KEEPALIVE)
+    timeout = httpx.Timeout(connect=policy.connect_timeout_s, read=policy.read_timeout_s, write=None, pool=None)
+    return httpx.AsyncClient(headers=headers, timeout=timeout, transport=_RetryTransport(transport=_RecordingTransport(inner), retry=retry))
 
 
 class ObservableWrapper:
@@ -201,7 +353,7 @@ class ObservableWrapper:
         prompt_template: str | None,
         criterion: str | None,
         output_schema: dict[str, Any] | None,
-    ) -> tuple[dict[str, Any] | list[Any] | str, dict[str, Any] | None, dict[str, Any] | None, str, int | None, dict[str, str] | None]:
+    ) -> tuple[dict[str, Any] | list[Any] | str, dict[str, Any] | None, dict[str, Any] | None, str, dict[str, str] | None]:
         if self.endpoint_kind == "llm":
             if self.adapter is None:
                 msg = f"LLM endpoint {self.endpoint_id!r} missing OpenAIAdapter"
@@ -234,7 +386,6 @@ class ObservableWrapper:
                 parsed.parsed_output,
                 parsed.usage,
                 parsed.provider_model_id or self.provider_model_id,
-                _attempt(response),
                 _response_headers(response),
             )
 
@@ -245,8 +396,8 @@ class ObservableWrapper:
         if not isinstance(raw_out, (dict, list, str)):
             msg = f"http_endpoint callable {self.endpoint_id!r} returned {type(raw_out).__name__}; expected decoded JSON (dict or list) or str"
             raise TypeError(msg)
-        # The callable owns its responses, so how many tries they took is not visible here.
-        return copy.deepcopy(raw_out), None, None, self.provider_model_id, None, None
+        # The callable owns its responses; its requests and failed tries are recorded under the retry layer.
+        return copy.deepcopy(raw_out), None, None, self.provider_model_id, None
 
     def _build_observation(
         self,
@@ -266,6 +417,7 @@ class ObservableWrapper:
         error: ErrorInfo | None,
         response_headers: dict[str, str] | None,
         latency_ms: int,
+        log: _CallLog,
     ) -> Observation:
         return Observation(
             observation_id=uuid.uuid4().hex,
@@ -293,6 +445,8 @@ class ObservableWrapper:
             error_message=error.error_message if error else None,
             http_status=error.http_status if error else None,
             response_headers=response_headers,
+            requests=log.requests or None,
+            failed_attempts=log.failed or None,
             latency_ms=latency_ms,
             observed_at=datetime.now(tz=UTC),
         )
@@ -310,7 +464,6 @@ class ObservableWrapper:
         output_schema: dict[str, Any] | None,
     ) -> tuple[
         Literal["ok", "error"],
-        int | None,
         dict[str, Any] | list[Any] | str | None,
         dict[str, Any] | None,
         dict[str, Any] | None,
@@ -320,11 +473,10 @@ class ObservableWrapper:
     ]:
         raw_response: dict[str, Any] | list[Any] | str | None = None
         usage: dict[str, Any] | None = None
-        attempt: int | None = None
         response_headers: dict[str, str] | None = None
         failure: Exception
         try:
-            raw_response, parsed_output, usage, provider_model_id, attempt, response_headers = await self._invoke_once(
+            raw_response, parsed_output, usage, provider_model_id, response_headers = await self._invoke_once(
                 record,
                 manifest,
                 active_client,
@@ -334,14 +486,12 @@ class ObservableWrapper:
                 criterion=criterion,
                 output_schema=output_schema,
             )
-            return "ok", attempt, raw_response, parsed_output, usage, provider_model_id, None, response_headers
+            return "ok", raw_response, parsed_output, usage, provider_model_id, None, response_headers
         except httpx.HTTPStatusError as exc:
-            attempt = _attempt(exc.response)
             raw_response = _extract_error_raw_response(exc)
             response_headers = _response_headers(exc.response)
             failure = exc
         except _CapturedWireError as exc:
-            attempt = exc.attempt
             raw_response = exc.raw_response
             response_headers = exc.response_headers
             failure = exc
@@ -353,7 +503,7 @@ class ObservableWrapper:
         error = classify_error(failure)
         # httpx puts the request URL (and any ${VAR} resolved into it) in its messages; user code may echo headers.
         error = error._replace(error_message=redact(error.error_message, self.secret_values()))
-        return "error", attempt, raw_response, None, usage, self.provider_model_id, error, response_headers
+        return "error", raw_response, None, usage, self.provider_model_id, error, response_headers
 
     async def call(
         self,
@@ -376,6 +526,8 @@ class ObservableWrapper:
         logger = get_logger(run_id=manifest.run_id, endpoint=self.endpoint_id)
 
         t0 = time.monotonic()
+        log = _CallLog(logger=logger.bind(record_id=record.record_id), secrets=self.secret_values())
+        log_token = _CALL_LOG.set(log)
         owns_client = client is None
         active_client = client or build_http_client(headers=resolved_headers, policy=policy, concurrency=1)
         if not owns_client and resolved_headers:
@@ -392,7 +544,7 @@ class ObservableWrapper:
                     "record_id": record.record_id,
                 },
             ):
-                status, attempt, raw_response, parsed_output, usage, provider_model_id, error, response_headers = await self._invoke_and_capture(
+                status, raw_response, parsed_output, usage, provider_model_id, error, response_headers = await self._invoke_and_capture(
                     record,
                     manifest,
                     active_client,
@@ -403,6 +555,7 @@ class ObservableWrapper:
                     output_schema=output_schema,
                 )
         finally:
+            _CALL_LOG.reset(log_token)
             if owns_client:
                 await active_client.aclose()
 
@@ -418,7 +571,7 @@ class ObservableWrapper:
             criterion=criterion,
             request_hash=request_hash,
             repeat_idx=repeat_idx,
-            attempt=attempt,
+            attempt=(log.tries or None) if self.endpoint_kind == "llm" else None,
             status=status,
             raw_response=raw_response,
             parsed_output=parsed_output,
@@ -426,6 +579,7 @@ class ObservableWrapper:
             error=error,
             response_headers=response_headers,
             latency_ms=latency_ms,
+            log=log,
         )
         logger.info(
             "observation_recorded",

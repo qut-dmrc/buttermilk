@@ -24,7 +24,7 @@ _RUN = """
 import sys, anyio, buttermilk
 from buttermilk import LLMEndpoint, GenerationParams, BackoffConfig, Record
 ep = LLMEndpoint(id="model_alias", model="vendor/model_alias", base_url=sys.argv[1], api_key="${BM_OTEL_KEY}",
-                 params=GenerationParams(temperature=0.0, max_tokens=4), backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1))
+                 params=GenerationParams(temperature=0.0, max_tokens=4), backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=1))
 recs = [Record(record_id=f"r{i}", content="x") for i in range(3)]
 res = anyio.run(lambda: buttermilk.collect(records=recs, endpoints=[ep], sink=sys.argv[2]))
 print(res.manifest.run_id)

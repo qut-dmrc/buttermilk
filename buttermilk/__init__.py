@@ -23,6 +23,7 @@ from buttermilk.runner import CollectResult, collect
 from buttermilk.schemas import (
     ContentPart,
     ExecutionEnvMetadata,
+    FailedAttempt,
     Observation,
     ObservationRecordRef,
     ProvenanceSnapshot,
@@ -30,6 +31,7 @@ from buttermilk.schemas import (
     RecordHashEntry,
     ResolvedEndpoint,
     RunManifest,
+    SentRequest,
 )
 from buttermilk.sink import BackfillKeyFilter, ObservationSink
 from buttermilk.wrapper import ObservableWrapper, http_endpoint
@@ -49,6 +51,7 @@ __all__ = [
     "Cost",
     "EndpointPrices",
     "ExecutionEnvMetadata",
+    "FailedAttempt",
     "GenerationParams",
     "LLMEndpoint",
     "ObservableWrapper",
@@ -64,6 +67,7 @@ __all__ = [
     "RecordHashEntry",
     "ResolvedEndpoint",
     "RunManifest",
+    "SentRequest",
     "SinkConfig",
     "__version__",
     "collect",

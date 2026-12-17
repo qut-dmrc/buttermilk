@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from buttermilk.cost import Cost, EndpointPrices, PriceData
 
-SCHEMA_VERSION = "2.1.0"
+SCHEMA_VERSION = "2.2.0"
 SUPPORTED_MAJOR_VERSION = 2
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -347,6 +347,31 @@ class RunManifest(BaseModel):
 ErrorClass = Literal["connection", "http", "provider", "refusal", "invalid_response", "other"]
 
 
+class SentRequest(BaseModel):
+    """One HTTP request as sent: method, URL without its query string, and the exact body (no headers)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: str
+    url: str
+    body: dict[str, Any] | list[Any] | str | None = None  # JSON as decoded from the bytes sent; other text as is
+
+
+class FailedAttempt(BaseModel):
+    """One try that failed (an error status or no response), in the order made, including the last if it failed."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    request: int = Field(ge=0)  # index into Observation.requests
+    started_at: datetime
+    http_status: int | None = None
+    response_headers: dict[str, str] | None = None  # as received, except Set-Cookie
+    body: dict[str, Any] | list[Any] | str | None = None  # the response body as received
+    error_type: str | None = None  # the exception's name when no response arrived
+    error_message: str | None = None
+    wait_s: float | None = None  # the wait before the next try; None when none followed
+
+
 class Observation(BaseModel):
     """Append-only JSONL observation envelope preserving untouched wire raw_response."""
 
@@ -367,8 +392,7 @@ class Observation(BaseModel):
     criterion: str | None = None
     request_hash: str | None = None
     repeat_idx: int = Field(ge=0)
-    # Tries made, read from httpx-retries on the final response of an LLM call; None when no response arrived and for
-    # http_endpoint callables, whose responses the callable owns.
+    # HTTP tries made for an LLM call; None for http_endpoint callables, which may send several requests.
     attempt: int | None = Field(default=None, ge=1)
     status: Literal["ok", "error"]
     raw_response: dict[str, Any] | list[Any] | str | None = None
@@ -384,6 +408,9 @@ class Observation(BaseModel):
     # Every response header as received, except Set-Cookie; None when no response arrived, on rows written before
     # it existed, and for http_endpoint successes (the callable returns decoded data, not the response).
     response_headers: dict[str, str] | None = None
+    # Every request sent and every try that failed, so an error a retry recovered from stays on record (2.2.0).
+    requests: list[SentRequest] | None = None
+    failed_attempts: list[FailedAttempt] | None = None
     latency_ms: int = Field(ge=0)
     observed_at: datetime
 
