@@ -194,6 +194,16 @@ class ObservationSink:
         """Persist immutable RunManifest JSON once."""
         return await anyio.to_thread.run_sync(self._write_manifest_sync, manifest)
 
+    def read_manifests_sync(self) -> dict[str, RunManifest]:
+        """Read and validate every RunManifest stored in the sink, keyed by manifest_id."""
+        fs, base_dir, _, _ = self._fs_and_layout()
+        manifests: dict[str, RunManifest] = {}
+        for path in sorted(fs.glob(posixpath.join(base_dir, "manifests", "manifest_*.json"))):
+            with fs.open(path, "rb") as fh:
+                manifest = RunManifest.model_validate_json(fh.read())
+            manifests[manifest.manifest_id] = manifest
+        return manifests
+
     async def read_manifest(self, manifest_id: str) -> RunManifest:
         """Read and validate one persisted RunManifest by id."""
         return await anyio.to_thread.run_sync(self.read_manifest_sync, manifest_id)

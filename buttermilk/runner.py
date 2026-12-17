@@ -518,6 +518,39 @@ class _StreamingObservationWriter:
         self.error_count += sum(1 for o in batch if o.status == "error")
 
 
+def _require_unchanged_endpoint_config(
+    prior_ok: list[Observation],
+    planned: list[_PlannedCell],
+    current: dict[str, ResolvedEndpoint],
+    sink: ObservationSink,
+) -> None:
+    """Refuse to backfill when a cell would be skipped on the strength of an observation made under a different endpoint config.
+
+    The backfill key identifies an endpoint by its id only. Without this check, changing the model,
+    base_url, generation params, provider routing or reference_fields under an unchanged id would make
+    every cell look already done, and the old observations would be read as if they used the new config.
+    """
+    planned_keys = {cell.backfill_key for cell in planned}
+    relevant = {(obs.endpoint_id, obs.manifest_id) for obs in prior_ok if obs.backfill_key in planned_keys}
+    if not relevant:
+        return
+    manifests = sink.read_manifests_sync()
+    for endpoint_id, manifest_id in sorted(relevant):
+        prior_manifest = manifests.get(manifest_id)
+        if prior_manifest is None:
+            msg = f"Cannot verify backfill: observations for endpoint {endpoint_id!r} reference manifest {manifest_id!r}, which is missing from {sink.uri}"
+            raise ValueError(msg)
+        prior = prior_manifest.endpoints.get(endpoint_id)
+        if prior is None or prior.config_hash != current[endpoint_id].config_hash:
+            msg = (
+                f"Endpoint {endpoint_id!r} has changed since run {prior_manifest.run_id} wrote observations to {sink.uri} "
+                f"(config_hash {prior.config_hash if prior else None} -> {current[endpoint_id].config_hash}: model, base_url, params, "
+                "provider or reference_fields). Backfill would skip cells as if they were already done under the new config. "
+                "Use a new endpoint id or a new sink, or pass backfill=False / --no-backfill to collect duplicates deliberately."
+            )
+            raise ValueError(msg)
+
+
 async def _execute_cells(
     todo: list[_PlannedCell],
     manifest: RunManifest,
@@ -629,7 +662,11 @@ async def collect(
     planned, manifest_endpoints, provenance = _plan_cells(settings, loaded_records)
 
     sink_obj = ObservationSink(settings.sink)
-    existing = await sink_obj.existing_keys() if backfill else set()
+    existing: set[ObservationKey] = set()
+    if backfill:
+        prior_ok = await sink_obj.read_observations(status="ok")
+        _require_unchanged_endpoint_config(prior_ok, planned, manifest_endpoints, sink_obj)
+        existing = {obs.backfill_key for obs in prior_ok}
     todo = [cell for cell in planned if cell.backfill_key not in existing]
     skipped = len(planned) - len(todo)
 

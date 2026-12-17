@@ -124,21 +124,34 @@ async def test_high_concurrency_shuffled_latency_exactly_one_correct_observation
     assert all(o.error_type == "HTTPStatusError" and o.raw_response["error"]["seen"]["rid"] == o.record_id for o in stored if o.status == "error")  # type: ignore[index]
     _check_attribution(stored)
 
-    # Backfill re-runs exactly the failed cells once they succeed, and nothing else.
-    with serve(_echo_responder()) as srv2:
-        res2 = await buttermilk.collect(
+    # Backfill re-runs exactly the failed cells once they succeed, and nothing else (same server, now healthy).
+    with serve(_echo_responder(fail_ids=failing)) as srv:
+        res1 = await buttermilk.collect(
             corpus=str(corpus),
-            endpoints=_endpoints(srv2.base_url),
+            endpoints=_endpoints(srv.base_url),
             prompts=_prompts(tmp_path),
             criteria=["clarity", "accuracy"],
             repeats=3,
             concurrency=64,
             reference_fields=["gold"],
-            sink=tmp_path / "out" / "obs.jsonl.gz",
+            sink=tmp_path / "out2" / "obs.jsonl.gz",
         )
-        assert len(srv2.requests) == expected_errors
+        assert res1.error_count == expected_errors
+        srv.set_responder(_echo_responder())
+        before = len(srv.requests)
+        res2 = await buttermilk.collect(
+            corpus=str(corpus),
+            endpoints=_endpoints(srv.base_url),
+            prompts=_prompts(tmp_path),
+            criteria=["clarity", "accuracy"],
+            repeats=3,
+            concurrency=64,
+            reference_fields=["gold"],
+            sink=tmp_path / "out2" / "obs.jsonl.gz",
+        )
+        assert len(srv.requests) - before == expected_errors
     assert res2.skipped_backfill == cells - expected_errors
-    ok_keys = Counter(o.backfill_key for o in buttermilk.ObservationSink(tmp_path / "out" / "obs.jsonl.gz").read_observations_sync(status="ok"))
+    ok_keys = Counter(o.backfill_key for o in buttermilk.ObservationSink(tmp_path / "out2" / "obs.jsonl.gz").read_observations_sync(status="ok"))
     assert len(ok_keys) == cells
     assert set(ok_keys.values()) == {1}
 
