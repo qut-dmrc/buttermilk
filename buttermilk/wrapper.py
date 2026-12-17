@@ -75,6 +75,7 @@ class _CallLog:
     failed: list[FailedAttempt] = field(default_factory=list)
     _request_index: dict[int, int] = field(default_factory=dict)
     _by_outcome: dict[int, FailedAttempt] = field(default_factory=dict)
+    _unlogged: dict[int, tuple[int, str | None]] = field(default_factory=dict)  # id(failed) -> (try number, message)
 
     def tried(self, request: httpx.Request, started_at: datetime, outcome: httpx.Response | Exception) -> None:
         self.tries += 1
@@ -96,11 +97,31 @@ class _CallLog:
             failed = FailedAttempt(request=index, started_at=started_at, error_type=type(outcome).__name__, error_message=message)
         self.failed.append(failed)
         self._by_outcome[id(outcome)] = failed
-        self.logger.warning("attempt_failed", try_number=self.tries, http_status=failed.http_status, error_type=failed.error_type, message=message)
+        self._unlogged[id(failed)] = (self.tries, message)
 
-    def waited(self, outcome: httpx.Response | Exception, wait_s: float) -> None:
+    def waiting(self, outcome: httpx.Response | Exception, wait_s: float, waited_s: float) -> None:
+        """Note the wait that follows a failed try, and log the try with it before the wait starts."""
         if (failed := self._by_outcome.get(id(outcome))) is not None:
             failed.wait_s = wait_s
+            self._log(failed, waited_s=waited_s)
+
+    def finish(self) -> None:
+        """Log the failed tries no wait followed (the last one, or one that was not retried)."""
+        for failed in self.failed:
+            self._log(failed)
+
+    def _log(self, failed: FailedAttempt, **extra: float) -> None:
+        if (entry := self._unlogged.pop(id(failed), None)) is not None:
+            try_number, message = entry
+            self.logger.warning(
+                "attempt_failed",
+                try_number=try_number,
+                http_status=failed.http_status,
+                error_type=failed.error_type,
+                message=message,
+                wait_s=failed.wait_s,
+                **extra,
+            )
 
 
 _CALL_LOG: ContextVar[_CallLog | None] = ContextVar("buttermilk_call_log", default=None)
@@ -140,11 +161,12 @@ class _Retry(Retry):
     """httpx-retries, changed where it does not do what we need; it still decides what is retryable and parses Retry-After.
 
     - A server's Retry-After is obeyed in full (the library caps it at max_backoff_wait). Without one, each wait is
-      initial_delay_s plus everything waited so far, so the total doubles (jittered): 5, 10, 20, 40 s ...
+      initial_delay_s plus everything waited so far, so the total doubles (jittered): 5, 10, 20, 40 s ... with no
+      upper bound unless total_timeout (max_wait_s) is set. Floats stay finite for any reachable number of waits.
     - 429s do not use up `total`, the retries for 408, 5xx, timeouts and network errors (a retried timeout may be
       billed again); they are limited by the wait budget alone.
-    - When the next wait would overrun the budget (total_timeout), the response or error is handed back at once. The
-      library would shorten the wait to what is left and send before the server allowed.
+    - When a budget (total_timeout) is set and the next wait would overrun it, the response or error is handed back
+      at once. The library would shorten the wait to what is left and send before the server allowed.
     """
 
     def is_exhausted(self) -> bool:
@@ -160,7 +182,7 @@ class _Retry(Retry):
         if self.total_timeout is not None and self.elapsed_sleep + wait > self.total_timeout:
             self._stop(response, log, reason="max_wait_s", wait_s=wait, waited_s=self.elapsed_sleep)
         if log is not None:
-            log.waited(response, wait)
+            log.waiting(response, wait, waited_s=self.elapsed_sleep + wait)
         await _sleep(wait)
         self.elapsed_sleep += wait
 
@@ -564,6 +586,7 @@ class ObservableWrapper:
                 )
         finally:
             _CALL_LOG.reset(log_token)
+            log.finish()
             if owns_client:
                 await active_client.aclose()
 

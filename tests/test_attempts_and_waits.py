@@ -7,7 +7,9 @@ once, so a Retry-After of minutes is tested exactly without the test taking minu
 
 from __future__ import annotations
 
+import itertools
 import json
+import math
 import socket
 from pathlib import Path
 from typing import Any
@@ -66,6 +68,31 @@ async def test_a_long_retry_after_is_obeyed_in_full(tmp_path: Path, monkeypatch:
     assert (failed.http_status, failed.wait_s, failed.body) == (429, 120.0, {"error": {"message": "quota exceeded"}})
     assert failed.response_headers is not None
     assert failed.response_headers["retry-after"] == "120"
+
+
+async def test_by_default_there_is_no_limit_on_waiting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert BackoffConfig().max_wait_s is None
+    with serve(_sequence(_rate_limited("3600"), _rate_limited("3600"), Reply.json(chat_completion("fine")))) as srv:
+        obs = await _one(tmp_path, srv.base_url, BackoffConfig(), monkeypatch)
+    assert (obs.status, clock) == ("ok", [3600.0, 3600.0])
+    # One line per 429, before its wait: the platform's message, the wait, and the call's total waited so far.
+    logged = [json.loads(line) for line in capsys.readouterr().err.splitlines() if '"attempt_failed"' in line]
+    assert [(e["http_status"], e["message"], e["wait_s"], e["waited_s"]) for e in logged] == [
+        (429, "quota exceeded", 3600.0, 3600.0),
+        (429, "quota exceeded", 3600.0, 7200.0),
+    ]
+
+
+async def test_doubling_stays_finite_over_many_tries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]) -> None:
+    replies = [_rate_limited()] * 60 + [Reply.json(chat_completion("fine"))]
+    with serve(_sequence(*replies)) as srv:
+        obs = await _one(tmp_path, srv.base_url, BackoffConfig(initial_delay_s=5.0), monkeypatch)
+    assert (obs.status, len(clock)) == ("ok", 60)
+    assert all(math.isfinite(wait) and wait > 0 for wait in clock)
+    assert all(later > earlier for earlier, later in itertools.pairwise(clock))  # each wait is at least the total so far, halved
+    assert sum(clock[:10]) < 2 * 3600  # with initial_delay_s=5: about 1.4 h over the first 10 waits at most
 
 
 async def test_without_retry_after_waits_double(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]) -> None:
