@@ -38,6 +38,8 @@ class Reply:
     headers: dict[str, str] = field(default_factory=dict)
     delay_s: float = 0.0
     mode: Literal["normal", "reset", "truncate"] = "normal"
+    # Hold the response until the test sets this event, so ordering is driven by the test, not the clock.
+    gate: threading.Event | None = None
 
     @classmethod
     def json(cls, payload: Any, status: int = 200, **kwargs: Any) -> Reply:
@@ -46,6 +48,7 @@ class Reply:
 
 
 Responder = Callable[[WireRequest], Reply]
+GATE_TIMEOUT_S = 120.0
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -62,6 +65,9 @@ class _Handler(BaseHTTPRequestHandler):
         with self.server.lock:
             self.server.requests.append(req)
         reply = self.server.responder(req)
+        if reply.gate is not None and not reply.gate.wait(timeout=GATE_TIMEOUT_S):
+            msg = f"test never released the gate for {req.path}"
+            raise RuntimeError(msg)
         if reply.delay_s:
             time.sleep(reply.delay_s)
         if reply.mode == "reset":

@@ -8,12 +8,13 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
-from tests.wire_server import Reply, chat_completion, serve
+from tests.wire_server import Reply, WireRequest, chat_completion, serve
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CLI = str(Path(sys.executable).parent / "buttermilk")
@@ -126,6 +127,50 @@ def test_sigterm_flushes_completed_observations_and_exits_130(tmp_path: Path) ->
     lines = [line for p in (tmp_path / "out").glob("obs.*.jsonl") for line in p.read_text(encoding="utf-8").splitlines()]
     assert answered - 2 <= len(lines) <= answered
     assert len({json.loads(line)["record_id"] for line in lines}) == len(lines)
+
+
+def _rows(out_dir: Path) -> list[dict[str, object]]:
+    return [json.loads(line) for p in out_dir.glob("obs.*.jsonl") for line in p.read_text(encoding="utf-8").splitlines()]
+
+
+def _wait_for(predicate: object, *, timeout_s: float = 30.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():  # type: ignore[operator]
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_completed_rows_are_persisted_while_a_slow_tail_is_still_running(tmp_path: Path) -> None:
+    """The age-based flush must fire on a timer, not only when the next observation happens to complete."""
+    tail = threading.Event()
+
+    def responder(req: WireRequest) -> Reply:
+        idx = int(req.json()["messages"][-1]["content"].rsplit(" ", 1)[-1])
+        return Reply.json(chat_completion("ok"), gate=tail if idx >= 10 else None)
+
+    with serve(responder) as srv:
+        cfg = _study(tmp_path, srv.base_url, n=20, extra="concurrency: 50\n")
+        proc = subprocess.Popen(
+            [CLI, "collect", "--config", str(cfg)],
+            cwd=tmp_path,
+            env={**os.environ, "BM_TEST_TOKEN": "tok"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        try:
+            assert _wait_for(lambda: len(srv.requests) == 20), "the CLI never sent all 20 requests"
+            # Ten cells are done and ten are blocked on the gate; the ten must reach the sink without any new completion.
+            persisted = _wait_for(lambda: len(_rows(tmp_path / "out")) == 10, timeout_s=15.0)
+            proc.send_signal(signal.SIGKILL)
+            proc.wait(timeout=30)
+        finally:
+            tail.set()
+            if proc.poll() is None:
+                proc.kill()
+    assert persisted, f"only {len(_rows(tmp_path / 'out'))} of 10 completed rows were on disk before SIGKILL"
+    assert sorted(r["record_id"] for r in _rows(tmp_path / "out")) == [f"r{i}" for i in range(10)]
 
 
 def test_python_dash_m_entrypoint() -> None:

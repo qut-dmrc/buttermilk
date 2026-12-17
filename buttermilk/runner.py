@@ -487,7 +487,11 @@ def _plan_cells(
 
 
 class _StreamingObservationWriter:
-    """Persist observations in small immutable part files as they complete, so an interrupted run keeps its paid-for results."""
+    """Persist observations in small immutable part files as they complete, so an interrupted run keeps its paid-for results.
+
+    A batch is written when it reaches ``max_buffer`` observations, and ``run_age_ticker`` writes any observation that
+    has waited ``max_age_s``, so a slow tail of in-flight calls cannot hold finished rows in memory.
+    """
 
     def __init__(self, sink: ObservationSink, *, run_id: str, shard_index: int, max_buffer: int, max_age_s: float) -> None:
         self._sink = sink
@@ -496,26 +500,49 @@ class _StreamingObservationWriter:
         self._max_buffer = max_buffer
         self._max_age_s = max_age_s
         self._buffer: list[Observation] = []
-        self._last_flush = time.monotonic()
+        self._oldest: float | None = None
+        self._lock = anyio.Lock()
         self.uris: list[str] = []
         self.written = 0
         self.ok_count = 0
         self.error_count = 0
 
     async def add(self, obs: Observation) -> None:
+        if not self._buffer:
+            self._oldest = time.monotonic()
         self._buffer.append(obs)
-        if len(self._buffer) >= self._max_buffer or time.monotonic() - self._last_flush >= self._max_age_s:
+        if len(self._buffer) >= self._max_buffer:
             await self.flush()
 
+    def _due(self) -> bool:
+        return bool(self._buffer) and self._oldest is not None and time.monotonic() - self._oldest >= self._max_age_s
+
+    async def run_age_ticker(self) -> None:
+        """Flush on age until cancelled; runs alongside the cells."""
+        interval = min(0.25, self._max_age_s / 4)
+        while True:
+            await anyio.sleep(interval)
+            if self._due():
+                await self.flush()
+
     async def flush(self) -> None:
-        if not self._buffer:
-            return
-        batch, self._buffer = self._buffer, []
-        self._last_flush = time.monotonic()
-        self.uris.append(await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index))
-        self.written += len(batch)
-        self.ok_count += sum(1 for o in batch if o.status == "ok")
-        self.error_count += sum(1 for o in batch if o.status == "error")
+        async with self._lock:
+            if not self._buffer:
+                return
+            batch, self._buffer, self._oldest = self._buffer, [], None
+            try:
+                # A started write always completes, so a cancelled run never loses or double-writes a batch.
+                with anyio.CancelScope(shield=True):
+                    uri = await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index)
+            except Exception:
+                # Keep the batch so the final flush retries it; the error still propagates and stops the run.
+                self._buffer[:0] = batch
+                self._oldest = time.monotonic()
+                raise
+            self.uris.append(uri)
+            self.written += len(batch)
+            self.ok_count += sum(1 for o in batch if o.status == "ok")
+            self.error_count += sum(1 for o in batch if o.status == "error")
 
 
 def _require_unchanged_endpoint_config(
@@ -731,13 +758,16 @@ async def collect(
         max_age_s=FLUSH_MAX_AGE_S,
     )
     try:
-        await _execute_cells(
-            todo,
-            manifest,
-            default_concurrency=settings.concurrency,
-            transport=transport,
-            on_observation=writer.add,
-        )
+        async with anyio.create_task_group() as flush_tg:
+            flush_tg.start_soon(writer.run_age_ticker)
+            await _execute_cells(
+                todo,
+                manifest,
+                default_concurrency=settings.concurrency,
+                transport=transport,
+                on_observation=writer.add,
+            )
+            flush_tg.cancel_scope.cancel()
     finally:
         # Persist everything that completed even when the run is cancelled (Ctrl-C, SIGTERM) or a cell raised.
         with anyio.CancelScope(shield=True):

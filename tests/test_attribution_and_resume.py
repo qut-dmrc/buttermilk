@@ -29,8 +29,13 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 _USER_RE = re.compile(r"ID=(?P<rid>\S+) CRIT=(?P<crit>\S+) PROMPT=(?P<prompt>\S+)")
 
 
-def _echo_responder(*, fail_ids: set[str] | None = None, max_delay_s: float = 0.03, seed: int = 7) -> Any:
-    """Answer with a body that names exactly which (model, record, criterion, prompt) the server saw."""
+def _echo_responder(
+    *, fail_ids: set[str] | None = None, max_delay_s: float = 0.03, seed: int = 7, gate: threading.Event | None = None, gate_from: int = 0
+) -> Any:
+    """Answer with a body that names exactly which (model, record, criterion, prompt) the server saw.
+
+    With ``gate``, records numbered ``gate_from`` and above are held until the test sets it.
+    """
     rng = random.Random(seed)
     lock = threading.Lock()
 
@@ -41,6 +46,8 @@ def _echo_responder(*, fail_ids: set[str] | None = None, max_delay_s: float = 0.
         with lock:
             delay = rng.uniform(0, max_delay_s)
         seen = {"model": body["model"], **match.groupdict()}
+        if gate is not None and int(match["rid"].removeprefix("rec")) >= gate_from:
+            return Reply.json(chat_completion(json.dumps(seen), model=body["model"]), gate=gate)
         if fail_ids and match["rid"] in fail_ids:
             return Reply.json({"error": {"message": "synthetic", "seen": seen}}, status=500, delay_s=delay)
         return Reply.json(chat_completion(json.dumps(seen), model=body["model"]), delay_s=delay)
@@ -159,21 +166,31 @@ async def test_high_concurrency_shuffled_latency_exactly_one_correct_observation
 async def test_cancelling_a_run_keeps_completed_observations_and_resume_finishes_without_duplicates(tmp_path: Path) -> None:
     corpus = _write_study(tmp_path, 40)
     sink = tmp_path / "obs.jsonl"
-    with serve(_echo_responder(max_delay_s=0.05)) as srv:
+    held = threading.Event()
+    with serve(_echo_responder(max_delay_s=0.005, gate=held, gate_from=20)) as srv:
         endpoints = _endpoints(srv.base_url)[:1]
-        with anyio.move_on_after(0.6):
-            await buttermilk.collect(
-                corpus=str(corpus), endpoints=endpoints, prompts=_prompts(tmp_path)[:1], criteria=["c"], concurrency=4, sink=sink
-            )
-        answered_before_cancel = len(srv.requests)
+        try:
+            async with anyio.create_task_group() as tg:
+
+                async def _run() -> None:
+                    await buttermilk.collect(
+                        corpus=str(corpus), endpoints=endpoints, prompts=_prompts(tmp_path)[:1], criteria=["c"], concurrency=4, sink=sink
+                    )
+
+                tg.start_soon(_run)
+                # 20 records answer at once; the next 4 are held in flight. Cancel only once that state is reached.
+                while len(srv.requests) < 24:
+                    await anyio.sleep(0.01)
+                tg.cancel_scope.cancel()
+        finally:
+            held.set()
         partial = buttermilk.ObservationSink(sink).read_observations_sync()
-        assert 0 < len(partial) < 40, "test needs the cancel to land mid-run"
-        # Everything that completed was flushed on cancellation (requests in flight at cancel time may be lost).
-        assert len(partial) >= answered_before_cancel - 4
+        # Every completed observation was flushed on cancellation; the 4 in-flight requests were abandoned.
+        assert sorted(o.record_id for o in partial) == [f"rec{i:04d}" for i in range(20)]
         res = await buttermilk.collect(
             corpus=str(corpus), endpoints=endpoints, prompts=_prompts(tmp_path)[:1], criteria=["c"], concurrency=4, sink=sink
         )
-    assert res.skipped_backfill == len(partial)
+    assert res.skipped_backfill == 20
     final = buttermilk.ObservationSink(sink).read_observations_sync()
     assert sorted(o.record_id for o in final) == sorted(f"rec{i:04d}" for i in range(40))
     _check_attribution(final)
@@ -194,7 +211,9 @@ def _part_files(sink_dir: Path) -> list[Path]:
     return sorted(p for p in sink_dir.iterdir() if p.name.startswith("obs.") and ".part-" in p.name)
 
 
-def _run_until_partially_persisted(tmp_path: Path, base_url: str, corpus: Path, sink: Path, sig: int) -> subprocess.CompletedProcess[str]:
+def _run_until_partially_persisted(
+    tmp_path: Path, base_url: str, corpus: Path, sink: Path, sig: int, *, persisted: int
+) -> subprocess.CompletedProcess[str]:
     proc = subprocess.Popen(
         [sys.executable, "-c", _KILL_SCRIPT, base_url, str(corpus), str(sink), _prompts(tmp_path)[0]],
         cwd=REPO_ROOT,
@@ -203,10 +222,11 @@ def _run_until_partially_persisted(tmp_path: Path, base_url: str, corpus: Path, 
         text=True,
         env={**os.environ, "PYTHONUNBUFFERED": "1"},
     )
-    deadline = time.monotonic() + 30
-    while not _part_files(sink.parent) and time.monotonic() < deadline:
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if _part_files(sink.parent) and len(buttermilk.ObservationSink(sink).read_observations_sync()) >= persisted:
+            break
         time.sleep(0.05)
-    time.sleep(0.3)
     proc.send_signal(sig)
     out, err = proc.communicate(timeout=30)
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
@@ -214,22 +234,22 @@ def _run_until_partially_persisted(tmp_path: Path, base_url: str, corpus: Path, 
 
 @pytest.mark.parametrize("sig", [signal.SIGKILL, signal.SIGTERM, signal.SIGINT], ids=["SIGKILL", "SIGTERM", "SIGINT"])
 async def test_killed_process_leaves_no_corrupt_or_duplicate_lines_and_rerun_completes(tmp_path: Path, sig: int) -> None:
-    n = 120
+    n, fast = 120, 60
     corpus = _write_study(tmp_path, n)
     sink = tmp_path / "obs.jsonl"
-    with serve(_echo_responder(max_delay_s=0.08)) as srv:
-        proc = _run_until_partially_persisted(tmp_path, srv.base_url, corpus, sink, sig)
+    held = threading.Event()
+    with serve(_echo_responder(max_delay_s=0.005, gate=held, gate_from=fast)) as srv:
+        try:
+            # The first 60 records complete and are flushed by the age ticker while 4 later ones are held in flight.
+            proc = _run_until_partially_persisted(tmp_path, srv.base_url, corpus, sink, sig, persisted=fast)
+        finally:
+            held.set()
         assert "DONE" not in proc.stdout, "process finished before it was signalled; test did not interrupt anything"
-        answered = len(srv.requests)
 
-        # Every persisted line parses; no temp files are mistaken for parts.
+        # Every persisted line parses; no temp files are mistaken for parts; nothing is duplicated.
         partial = buttermilk.ObservationSink(sink).read_observations_sync()
-        assert 0 < len(partial) < n
+        assert sorted(o.record_id for o in partial) == [f"rec{i:04d}" for i in range(fast)]
         assert len({o.backfill_key for o in partial}) == len(partial)
-        if sig == signal.SIGINT:
-            # Ctrl-C cancels the run, which flushes every completed observation before exiting.
-            # (SIGTERM is only converted to a graceful stop by the CLI; a bare Python process dies like SIGKILL.)
-            assert len(partial) >= answered - 4, (len(partial), answered)
 
         res = await buttermilk.collect(
             corpus=str(corpus),
