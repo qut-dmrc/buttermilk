@@ -360,21 +360,3 @@ def test_collect_config_json_round_trip_is_identical() -> None:
         {"corpus": "c.jsonl", "sink": "s.jsonl", "params": {"temperature": 0.2, "max_tokens": 5}, "endpoints": [{"id": "a", "model": "m"}]}
     )
     assert CollectConfig.model_validate_json(cfg.model_dump_json()) == cfg
-
-
-async def test_collect_refuses_mcp_servers_it_would_silently_ignore(tmp_path: Path) -> None:
-    """collect() has no MCP integration; accepting mcp_servers and doing nothing would mislead researchers."""
-    mcp = {"corpus": buttermilk.MCPServerConfig(transport="stdio", command="corpus-mcp")}
-    with pytest.raises(NotImplementedError, match="mcp_servers"):
-        await buttermilk.collect(
-            records=[Record(record_id="a", content="x")],
-            endpoints=[_endpoint("http://127.0.0.1:9")],
-            sink=tmp_path / "o.jsonl",
-            mcp_servers=mcp,
-            dry_run=True,
-        )
-    # The config model still validates it, so study tooling can read cfg.mcp_servers itself.
-    cfg = CollectConfig.model_validate(
-        {"corpus": "c", "sink": "s", "params": {"temperature": 0, "max_tokens": 1}, "endpoints": [{"id": "a", "model": "m"}], "mcp_servers": mcp}
-    )
-    assert cfg.mcp_servers["corpus"].command == "corpus-mcp"

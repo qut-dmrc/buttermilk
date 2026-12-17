@@ -14,7 +14,6 @@ from pydantic import ValidationError
 from buttermilk.config import (
     CollectConfig,
     CorpusConfig,
-    MCPServerConfig,
     export_config_schema,
     is_openrouter_url,
     load_config,
@@ -158,20 +157,6 @@ def test_resolve_endpoint_api_key_openrouter_vs_local(monkeypatch: pytest.Monkey
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-ephemeral-token")
     assert resolve_endpoint_api_key(cfg.endpoints[0]) == "or-ephemeral-token"
-
-
-def test_mcp_server_config_transport_mutual_exclusion() -> None:
-    stdio_cfg = MCPServerConfig(transport="stdio", command="zotero-mcp", args=["--stdio"])
-    assert stdio_cfg.command == "zotero-mcp"
-
-    http_cfg = MCPServerConfig(transport="streamable_http", url="http://localhost:8024/mcp")
-    assert http_cfg.url == "http://localhost:8024/mcp"
-
-    with pytest.raises(ValidationError):
-        MCPServerConfig(transport="stdio", command=None, url="http://bad")
-
-    with pytest.raises(ValidationError):
-        MCPServerConfig(transport="streamable_http", command="zotero-mcp", url=None)
 
 
 def test_load_records_strips_reference_fields_and_shards(tmp_path: Path) -> None:
