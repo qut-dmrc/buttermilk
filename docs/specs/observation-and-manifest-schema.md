@@ -76,6 +76,8 @@ Persisted as append-only `.jsonl` / `.jsonl.gz` envelopes via `fsspec` (`observa
 ### Verbatim `raw_response` and Non-LLM Provenance Rules
 
 - **Untouched `raw_response` Default**: Every successful HTTP/API call persists the exact wire JSON payload in `raw_response`. Optional JSON-schema validation (`parsed_output`) and usage/cost surfacing (`usage`) run non-destructively alongside `raw_response` and never strip or rewrite it.
+- **What counts as an error on a 2xx response**: A 2xx body that is not a JSON object/array, does not parse, carries a top-level `error`, has no `choices`, or carries an error inside `choices[0]` is recorded as `status="error"` with the received body in `raw_response` (as JSON when it parses, otherwise the exact wire text). Empty, truncated (`finish_reason="length"`, with or without a `message` object), and refused completions are real model behaviour and are recorded as `status="ok"` unless structured output was requested and fails to parse or validate. `usage` is surfaced from the body whenever it is present, including on `status="error"` observations, so billed tokens are never dropped from cost accounting.
+- **Verbatim means JSON-equal**: `raw_response` is the decoded wire JSON, so it is equal to the wire payload as JSON (`json.loads(wire) == raw_response`), not byte-identical: whitespace and number formatting are not preserved.
 - **No Coerced Nulls on Error**: Failed HTTP or schema-validation calls emit `status="error"` with `error_type` and `error_message` (plus any received `raw_response`, including `httpx.HTTPStatusError` response JSON or text fallback captured by `ObservableWrapper`), never coerced empty/null predictions.
 - **Non-LLM Endpoints (`cots`, `rest`)**: Study config declares the endpoint alias, `base_url` (nullable for dynamic-URL callables), `provider_model_id` (defaulting to `endpoint_id`), `reference_fields`, and request parameters in `config_hash`. `Observation.request_hash` and `Observation.criterion` are always `None`.
 
@@ -94,7 +96,7 @@ Using `COALESCE(request_hash, '')` guarantees NULL-safe anti-joins when `request
 
 ## Verifiable Acceptance Criteria
 
-- **Verbatim `raw_response` Preservation**: Enabling structured JSON-schema validation and LLM usage/cost surfacing populates `parsed_output` and `usage` while leaving `raw_response` byte-for-byte identical to the wire JSON response.
+- **Verbatim `raw_response` Preservation**: Enabling structured JSON-schema validation and LLM usage/cost surfacing populates `parsed_output` and `usage` while leaving `raw_response` JSON-equal to the wire response (`json.loads(wire) == raw_response`).
 - **Cross-Consistency Invariant**: Schema validator rejects any envelope with `status="ok"` and `raw_response is None`, or `status="error"` and `error_type is None`.
 - **Paired & Single Provenance Parity**: Paired comparison `Observation` envelopes carry distinct entries in `record_hashes[]` (length `>= 2`) matching stripped input records while retaining deterministic composite `record_id` and `record_hash`.
 - **NULL-Safe Zero-Mutation Backfill**: Re-running sweeps after partial failure leaves prior `.jsonl` / `.jsonl.gz` files untouched (checksum verified) and executes only missing or errored identity tuples.
