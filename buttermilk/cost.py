@@ -18,6 +18,8 @@ Unknown is ``None`` with a reason, never 0. A calculated cost is tokens x the li
 from __future__ import annotations
 
 import importlib.metadata
+import math
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -26,9 +28,12 @@ from typing import Annotated, Any, Literal
 
 from genai_prices import Usage
 from genai_prices.data_snapshot import DataSnapshot, get_snapshot
-from genai_prices.types import ClauseEquals, ClauseOr, MatchLogic, ModelInfo, ModelPrice, Provider
+from genai_prices.types import ClauseEquals, ClauseOr, ModelInfo, ModelPrice, Provider
 from genai_prices.update_prices import UpdatePrices
 from pydantic import BaseModel, ConfigDict, PlainSerializer
+from pydantic_core import to_jsonable_python
+
+from buttermilk.telemetry import get_logger
 
 # Exact decimal strings in JSON: no float rounding, no exponent notation.
 Usd = Annotated[Decimal, PlainSerializer(lambda value: format(value.normalize(), "f"), return_type=str, when_used="json")]
@@ -80,33 +85,39 @@ class ModelPricing:
     exact: bool  # False when the library matched the configured id only through a prefix, substring or regex rule
 
 
+REFRESH_LIMIT_S = 10.0
+
+
+def _fetch() -> DataSnapshot | str:
+    try:
+        return UpdatePrices().fetch() or "no price data returned"
+    except Exception as exc:  # any failure means: keep the bundled prices
+        return f"{type(exc).__name__}: {exc}"
+
+
 def load_price_data(*, refresh: bool) -> tuple[DataSnapshot, PriceData, str | None]:
     """Return the price data to use, a description of it, and why a requested download failed (if it did)."""
     version = importlib.metadata.version("genai-prices")
     failure: str | None = None
     if refresh:
-        try:
-            fetched = UpdatePrices().fetch()
-        except Exception as exc:  # any failure means: keep the bundled prices
-            failure = f"{type(exc).__name__}: {exc}"
-        else:
-            if fetched is not None:
-                return fetched, PriceData(version=version, data="downloaded", fetched_at=datetime.now(tz=UTC)), None
-            failure = "no price data returned"
+        result: list[Any] = []
+        # The library's timeouts are per read, so a trickling server could hold the start indefinitely.
+        worker = threading.Thread(target=lambda: result.append(_fetch()), daemon=True)
+        worker.start()
+        worker.join(REFRESH_LIMIT_S)
+        fetched = result[0] if result else f"no price data within {REFRESH_LIMIT_S}s"
+        if isinstance(fetched, DataSnapshot):
+            return fetched, PriceData(version=version, data="downloaded", fetched_at=datetime.now(tz=UTC)), None
+        failure = fetched
     snapshot = get_snapshot()
     return snapshot, PriceData(version=version, data="downloaded" if snapshot.from_auto_update else "bundled"), failure
 
 
-def _names(match: MatchLogic, ref: str) -> bool:
-    """Whether the library's match rule names ``ref`` exactly (an ``equals`` clause), ignoring its looser rules."""
-    if isinstance(match, ClauseEquals):
-        return match.equals.lower() == ref
-    return isinstance(match, ClauseOr) and any(_names(clause, ref) for clause in match.or_)
-
-
 def _exact(info: ModelInfo, ref: str) -> bool:
-    """Whether ``ref`` is the library's id for the model or an alias it declares."""
-    return info.id.lower() == ref.lower() or _names(info.match, ref.lower())
+    """Whether ``ref`` is the library's id for the model or an alias it declares (``equals``), not a looser rule."""
+    ref = ref.lower()
+    clauses = info.match.or_ if isinstance(info.match, ClauseOr) else [info.match]
+    return info.id.lower() == ref or any(isinstance(c, ClauseEquals) and c.equals.lower() == ref for c in clauses)
 
 
 def _find(snapshot: DataSnapshot, model: str, url: str) -> tuple[Provider, ModelInfo] | None:
@@ -137,7 +148,7 @@ def resolve_pricing(snapshot: DataSnapshot, model: str, url: str, at: datetime) 
         return None
     provider, info = found
     model_price = info.get_prices(at)
-    unit_prices = {key: str(value) for key, value in vars(model_price).items() if not key.startswith("_") and value is not None}
+    unit_prices = {k: to_jsonable_python(v) for k, v in vars(model_price).items() if not k.startswith("_") and v is not None}
     exact = _exact(info, model) or _exact(info, model.partition("/")[2])  # the split lookup only accepts exact
     return ModelPricing(EndpointPrices(provider=provider.id, model=info.id, unit_prices=unit_prices), model_price, exact)
 
@@ -170,7 +181,8 @@ def tokens_record(usage: Usage, total: Any) -> dict[str, Any]:
 
 
 def _decimal(value: Any) -> Decimal | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    """A reported amount, or None if it is not a finite, non-negative number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         return None
     return Decimal(repr(value))  # the shortest spelling of the decoded JSON number, so no float noise is added
 
@@ -186,25 +198,26 @@ def _reported_cost(usage: Mapping[str, Any]) -> Decimal | None:
 
 
 def observation_cost(usage: Mapping[str, Any] | None, pricing: ModelPricing | None) -> dict[str, Any]:
-    """``tokens`` and ``cost`` for an LLM observation, from the usage of the response that was saved."""
+    """``tokens`` and ``cost`` for an LLM observation; a failure here gives null with a reason, never a lost row."""
+    try:
+        return _observation_cost(usage, pricing)
+    except Exception as exc:
+        get_logger().warning("cost_failed", error=f"{type(exc).__name__}: {exc}", detail="tokens and cost recorded as null")
+        return {"tokens": None, "cost": Cost(reason="cost_failed")}
+
+
+def _observation_cost(usage: Mapping[str, Any] | None, pricing: ModelPricing | None) -> dict[str, Any]:
     if usage is None:
         return {"tokens": None, "cost": Cost(reason="no_usage")}
     counted, problem = count_tokens(usage)
     tokens = tokens_record(counted, usage.get("total_tokens")) if counted is not None else None
-    input_usd = output_usd = calculated = None
-    reason = problem or (None if pricing is not None else "price_not_found")
-    if reason is None and counted is not None and pricing is not None:
-        try:
-            price = pricing.model_price.calc_price(counted)
-        except ValueError:
-            reason = "usage_unpriceable"
-        else:
-            input_usd, output_usd, calculated = price["input_price"], price["output_price"], price["total_price"]
-    reported = _reported_cost(usage)
-    if reported is not None:
-        cost = Cost(input_usd=input_usd, output_usd=output_usd, total_usd=reported, source="reported")
-    elif calculated is not None:
-        cost = Cost(input_usd=input_usd, output_usd=output_usd, total_usd=calculated, source="calculated")
-    else:
-        cost = Cost(reason=reason or "usage_unpriceable")
+    if (reported := _reported_cost(usage)) is not None:  # the platform's total; list-price parts would not add up to it
+        return {"tokens": tokens, "cost": Cost(total_usd=reported, source="reported")}
+    if problem or counted is None or pricing is None:
+        return {"tokens": tokens, "cost": Cost(reason=problem or "price_not_found")}
+    try:
+        price = pricing.model_price.calc_price(counted)
+    except ValueError:
+        return {"tokens": tokens, "cost": Cost(reason="usage_unpriceable")}
+    cost = Cost(input_usd=price["input_price"], output_usd=price["output_price"], total_usd=price["total_price"], source="calculated")
     return {"tokens": tokens, "cost": cost}

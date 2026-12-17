@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import gzip
 import json
-from decimal import Decimal
 from pathlib import Path
 
 import httpx
@@ -14,6 +13,7 @@ from typer.testing import CliRunner
 
 import buttermilk
 from buttermilk.cli import app
+from tests.wire_server import Reply, chat_completion, serve
 
 pytestmark = pytest.mark.anyio
 
@@ -98,8 +98,22 @@ def test_cli_summary_shows_run_cost_and_unknown_count(tmp_path: Path, monkeypatc
     assert "cost_usd=0 cost_unknown=0" in res.output
 
 
+def test_cli_summary_shows_unknown_when_no_cost_is_known(tmp_path: Path) -> None:
+    (tmp_path / "corpus.jsonl").write_text('{"record_id": "r1", "content": "hello"}\n', encoding="utf-8")
+    cfg = tmp_path / "buttermilk.yaml"
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        cfg.write_text(
+            f"corpus: corpus.jsonl\nsink: out/\nparams: {{ temperature: 0.0, max_tokens: 8 }}\n"
+            f'endpoints:\n  - {{ id: local, model: unlisted-model, base_url: "{srv.base_url}" }}\n',
+            encoding="utf-8",
+        )
+        res = CliRunner().invoke(app, ["collect", "--config", str(cfg)])
+    assert res.exit_code == 0, res.output
+    assert "cost_usd=unknown cost_unknown=1" in res.output  # not cost_usd=0: nothing was priced
+
+
 async def test_run_totals_sum_known_costs_and_count_unknown(tmp_path: Path) -> None:
     res = await buttermilk.collect(_study(tmp_path), transport=httpx.MockTransport(_reply))
     # example.test is not in any price data: both rows have counts but no price.
-    assert (res.cost_usd, res.cost_unknown) == (Decimal(0), 2)
+    assert (res.cost_usd, res.cost_unknown) == (None, 2)
     assert all(o.tokens is not None and o.tokens["total_tokens"] == 5 for o in res.read_observations())

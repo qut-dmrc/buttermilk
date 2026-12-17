@@ -8,7 +8,9 @@ not depend on the library's bundled data. No test reaches the real price service
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -16,8 +18,11 @@ from typing import Any
 import httpx
 import httpx2
 import pytest
+from genai_prices.data_snapshot import get_snapshot
+from genai_prices.types import ModelPrice
 
 import buttermilk
+import buttermilk.cost
 from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Observation, Record
 
 pytestmark = pytest.mark.anyio
@@ -190,8 +195,33 @@ async def test_openrouter_reported_cost_is_the_total(tmp_path: Path, price_feed:
     _, (obs,) = await _run(tmp_path, _replies(_completion(usage, model="vendor/model-c")), ep)
     assert obs.cost is not None
     assert (obs.cost.total_usd, obs.cost.source) == (Decimal("0.0061"), "reported")
-    # Per-class figures still come from the library where it has the model.
-    assert (obs.cost.input_usd, obs.cost.output_usd) == (Decimal("0.003"), Decimal("0.003"))
+    # The platform reports only a total; list-price parts would not add up to it.
+    assert (obs.cost.input_usd, obs.cost.output_usd) == (None, None)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.5])
+async def test_unusable_reported_cost_is_not_reported(tmp_path: Path, price_feed: list[str], bad: float) -> None:
+    usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100, "cost": bad}
+    body = json.dumps(_completion(usage, model="model-b"))  # Python's json writes NaN/Infinity, as some servers do
+    _, (obs,) = await _run(tmp_path, lambda _: httpx.Response(200, content=body), _endpoint(model="model-b"))
+    assert obs.status == "ok"
+    assert obs.cost is not None
+    assert (obs.cost.total_usd, obs.cost.source) == (Decimal("0.00013"), "calculated")
+
+
+async def test_a_pricing_failure_never_loses_the_row(
+    tmp_path: Path, price_feed: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(self: ModelPrice, usage: Any) -> Any:
+        msg = "library bug"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(ModelPrice, "calc_price", broken)  # the library is a boundary: any failure inside it
+    _, (obs,) = await _run(tmp_path, _replies(_completion(GEMINI_USAGE)))
+    assert obs.status == "ok"
+    assert obs.raw_response is not None
+    assert (obs.tokens, obs.cost) == (None, buttermilk.Cost(reason="cost_failed"))
+    assert "cost_failed" in capsys.readouterr().err
 
 
 async def test_openrouter_byok_total_adds_the_upstream_charge_and_never_uses_the_fee_alone(
@@ -217,7 +247,7 @@ async def test_content_filter_block_without_usage_has_unknown_cost(tmp_path: Pat
     assert obs.tokens is None
     assert obs.cost is not None
     assert (obs.cost.total_usd, obs.cost.reason) == (None, "no_usage")
-    assert (res.cost_usd, res.cost_unknown) == (Decimal(0), 1)
+    assert (res.cost_usd, res.cost_unknown) == (None, 1)  # every cost unknown: the total is unknown, not 0
 
 
 async def test_truncated_and_failed_structured_output_are_still_costed(tmp_path: Path, price_feed: list[str]) -> None:
@@ -362,6 +392,40 @@ async def test_failed_refresh_warns_and_uses_bundled_prices(
     assert res.manifest.prices.data == "bundled"
     assert "price_refresh_failed" in capsys.readouterr().err
     assert obs.tokens is not None
+
+
+async def test_slow_refresh_is_abandoned_after_the_time_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def trickle(url: str, **_: Any) -> httpx2.Response:
+        time.sleep(5)  # a server that keeps the connection alive without finishing
+        msg = "too late"
+        raise AssertionError(msg)
+
+    monkeypatch.setattr(httpx2, "get", trickle)
+    monkeypatch.setattr(buttermilk.cost, "REFRESH_LIMIT_S", 0.2)
+    started = time.monotonic()
+    res, _ = await _run(tmp_path, _replies(_completion(GEMINI_USAGE)))
+    assert time.monotonic() - started < 3
+    assert res.manifest.prices is not None
+    assert res.manifest.prices.data == "bundled"
+    assert "price_refresh_failed" in capsys.readouterr().err
+
+
+def test_tiered_unit_prices_are_saved_as_json() -> None:
+    tiered = next(
+        (p, m)
+        for p in get_snapshot().providers
+        for m in p.models
+        if not isinstance(m.prices, list) and any(hasattr(v, "tiers") for v in vars(m.prices).values())
+    )
+    url = "https://api.example/" if tiered[0].api_pattern is None else None
+    pricing = buttermilk.cost.resolve_pricing(get_snapshot(), f"{tiered[0].id}/{tiered[1].id}", url or "http://localhost:1/", datetime.now(tz=UTC))
+    assert pricing is not None
+    stored = json.loads(pricing.prices.model_dump_json())["unit_prices"]
+    tier_values = [v for v in stored.values() if isinstance(v, dict)]
+    assert tier_values
+    assert all(set(v) == {"base", "tiers"} for v in tier_values)
 
 
 async def test_http_endpoint_rows_carry_no_tokens_or_cost(tmp_path: Path, price_feed: list[str]) -> None:

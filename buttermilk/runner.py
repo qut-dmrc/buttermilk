@@ -83,7 +83,8 @@ class CollectResult(BaseModel):
     dry_run: bool = False
     pending_count: int = 0
     # Sum of known LLM costs in this run (reported or calculated; not an invoice), and LLM rows whose cost is unknown.
-    cost_usd: Decimal = Decimal(0)
+    # None when some rows' costs are unknown and none is known: the total is unknown, not 0.
+    cost_usd: Decimal | None = Decimal(0)
     cost_unknown: int = 0
     _sink: ObservationSink | None = PrivateAttr(default=None)
 
@@ -557,6 +558,7 @@ class _StreamingObservationWriter:
         self.ok_count = 0
         self.error_count = 0
         self.cost_usd = Decimal(0)
+        self.cost_known = 0
         self.cost_unknown = 0
 
     async def add(self, obs: Observation) -> None:
@@ -600,6 +602,7 @@ class _StreamingObservationWriter:
                     self.cost_unknown += 1
                 elif o.cost is not None and o.cost.total_usd is not None:
                     self.cost_usd += o.cost.total_usd
+                    self.cost_known += 1
 
 
 def _done_keys_under_current_config(
@@ -865,7 +868,7 @@ async def collect(
         error_count=writer.error_count,
         dry_run=False,
         pending_count=len(todo),
-        cost_usd=writer.cost_usd,
+        cost_usd=writer.cost_usd if writer.cost_known or not writer.cost_unknown else None,
         cost_unknown=writer.cost_unknown,
     ).bind_sink(sink_obj)
 
