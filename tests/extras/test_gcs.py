@@ -19,6 +19,8 @@ gcsfs = pytest.importorskip("gcsfs")
 
 import buttermilk  # noqa: E402
 from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Record, SinkConfig  # noqa: E402
+from tests.commit_then_fail import check_retry_replaces_the_committed_part, fail_after_object_upload_once  # noqa: E402
+from tests.test_sink_edges import _obs  # noqa: E402
 from tests.wire_server import Reply, chat_completion, serve  # noqa: E402
 
 pytestmark = [pytest.mark.extras, pytest.mark.anyio]
@@ -103,3 +105,10 @@ async def test_gcs_sink_round_trip_backfill_and_no_overwrite(gcs_endpoint: str, 
     assert res2.skipped_backfill == 3
     assert {p: raw.cat_file(p) for p in first} == first
     assert sorted(o.record_id for o in res2.read_observations(all_existing=True)) == [r.record_id for r in RECORDS]
+
+
+@pytest.mark.parametrize("uri", ["gs://bm-test/retry-stem/obs.jsonl.gz", "gs://bm-test/retry-dir/"], ids=["stem-gz", "directory"])
+async def test_retry_after_a_committed_but_failed_upload_replaces_the_object(gcs_endpoint: str, uri: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    fail_after_object_upload_once(monkeypatch, gcsfs.GCSFileSystem)
+    sink = buttermilk.ObservationSink(SinkConfig(uri=uri, endpoint_url=gcs_endpoint, storage_options=ANON))
+    await check_retry_replaces_the_committed_part(sink, _obs)

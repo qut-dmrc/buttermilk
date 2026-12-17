@@ -20,6 +20,8 @@ import s3fs  # noqa: E402
 
 import buttermilk  # noqa: E402
 from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Record, SinkConfig  # noqa: E402
+from tests.commit_then_fail import check_retry_replaces_the_committed_part, fail_after_object_upload_once  # noqa: E402
+from tests.test_sink_edges import _obs  # noqa: E402
 from tests.wire_server import Reply, chat_completion, serve  # noqa: E402
 
 pytestmark = [pytest.mark.extras, pytest.mark.anyio]
@@ -122,3 +124,9 @@ def test_endpoint_url_is_required_to_reach_the_stand_in(s3_endpoint: str) -> Non
     sink = buttermilk.ObservationSink(_sink(s3_endpoint, "s3://bm-test/route/obs.jsonl"))
     fs, _, _, _ = sink._fs_and_layout()
     assert fs.client_kwargs["endpoint_url"] == s3_endpoint
+
+
+@pytest.mark.parametrize("uri", ["s3://bm-test/retry-stem/obs.jsonl.gz", "s3://bm-test/retry-dir/"], ids=["stem-gz", "directory"])
+async def test_retry_after_a_committed_but_failed_upload_replaces_the_object(s3_endpoint: str, uri: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    fail_after_object_upload_once(monkeypatch, s3fs.S3FileSystem)
+    await check_retry_replaces_the_committed_part(buttermilk.ObservationSink(_sink(s3_endpoint, uri)), _obs)

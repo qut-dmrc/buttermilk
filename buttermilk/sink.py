@@ -30,6 +30,12 @@ class BackfillKeyFilter(BaseModel):
 
 
 _TMP_MARKER = ".buttermilk-tmp-"
+_PART_UID_RE = re.compile(r"[0-9a-f]{8}")
+
+
+def new_part_uid() -> str:
+    """Return a fresh 8-hex-character part-file suffix."""
+    return uuid.uuid4().hex[:8]
 
 
 def _atomic_write_bytes(fs: Any, path: str, payload: bytes) -> None:
@@ -114,6 +120,7 @@ class ObservationSink:
         *,
         run_id: str | None,
         shard_index: int,
+        part_uid: str | None = None,
     ) -> str:
         if not observations:
             msg = "Cannot write empty observations batch"
@@ -125,7 +132,12 @@ class ObservationSink:
             msg = f"run_id {resolved_run_id!r} must be non-empty and must not contain '.', '/', '\\' or '='"
             raise ValueError(msg)
         fs, base_dir, stem, ext = self._fs_and_layout()
-        uid = uuid.uuid4().hex[:8]
+        if part_uid is not None and not _PART_UID_RE.fullmatch(part_uid):
+            msg = f"part_uid {part_uid!r} must be 8 lowercase hex characters"
+            raise ValueError(msg)
+        # A caller retrying a write passes the same part_uid, so the retry replaces a part that was committed
+        # before the failure was reported instead of adding a second copy of the batch.
+        uid = part_uid or new_part_uid()
         if stem is not None:
             part_path = posixpath.join(base_dir, f"{stem}.{resolved_run_id}.part-{shard_index:04d}-{uid}{ext}")
         else:
@@ -224,10 +236,11 @@ class ObservationSink:
         *,
         run_id: str | None = None,
         shard_index: int = 0,
+        part_uid: str | None = None,
     ) -> str:
-        """Validate and append observations to a new immutable part file."""
+        """Validate and write observations to a new part file (or, retrying with the same part_uid, the same one)."""
         return await anyio.to_thread.run_sync(
-            lambda: self._write_observations_sync(observations, run_id=run_id, shard_index=shard_index),
+            lambda: self._write_observations_sync(observations, run_id=run_id, shard_index=shard_index, part_uid=part_uid),
         )
 
     async def read_observations(

@@ -13,6 +13,7 @@ import pytest
 
 from buttermilk import Observation, ObservationRecordRef, ObservationSink, SinkConfig
 from buttermilk.runner import _StreamingObservationWriter
+from tests.commit_then_fail import check_retry_replaces_the_committed_part, fail_after_local_rename_once
 from tests.wire_server import Reply, chat_completion, serve
 
 
@@ -113,3 +114,11 @@ def test_cli_names_the_sink_error_instead_of_an_exception_group(tmp_path: Path) 
     assert proc.returncode == 1, proc.stderr
     assert "Error: PermissionError" in proc.stderr
     assert "ExceptionGroup" not in proc.stderr
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("layout", ["obs.jsonl", "obs.jsonl.gz", "dir"])
+async def test_retry_after_a_committed_but_failed_write_replaces_the_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
+    fail_after_local_rename_once(monkeypatch)
+    sink = ObservationSink(tmp_path / "out" / layout if layout != "dir" else tmp_path / "out")
+    await check_retry_replaces_the_committed_part(sink, _obs)

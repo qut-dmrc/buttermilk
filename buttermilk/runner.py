@@ -56,7 +56,7 @@ from buttermilk.schemas import (
     compute_request_hash,
     sha256_canonical,
 )
-from buttermilk.sink import ObservationSink
+from buttermilk.sink import ObservationSink, new_part_uid
 from buttermilk.telemetry import configure_otel_if_enabled, get_logger
 from buttermilk.wrapper import ObservableWrapper, build_http_client
 
@@ -527,6 +527,8 @@ class _StreamingObservationWriter:
         self._max_buffer = max_buffer
         self._max_age_s = max_age_s
         self._buffer: list[Observation] = []
+        # Batches whose write failed, each with the part name it was cut with; retried first, under that same name.
+        self._pending: list[tuple[str, list[Observation]]] = []
         self._oldest: float | None = None
         self._lock = anyio.Lock()
         self.uris: list[str] = []
@@ -554,22 +556,22 @@ class _StreamingObservationWriter:
 
     async def flush(self) -> None:
         async with self._lock:
-            if not self._buffer:
-                return
-            batch, self._buffer, self._oldest = self._buffer, [], None
-            try:
+            if self._buffer:
+                # Name the batch when it is cut, so every retry of it targets the same part file.
+                self._pending.append((new_part_uid(), self._buffer))
+                self._buffer, self._oldest = [], None
+            while self._pending:
+                part_uid, batch = self._pending[0]
                 # A started write always completes, so a cancelled run never loses or double-writes a batch.
+                # On failure the batch stays pending under its name; the error propagates and stops the run, and the
+                # final flush retries it. If the failed write had in fact committed, the retry replaces that part.
                 with anyio.CancelScope(shield=True):
-                    uri = await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index)
-            except Exception:
-                # Keep the batch so the final flush retries it; the error still propagates and stops the run.
-                self._buffer[:0] = batch
-                self._oldest = time.monotonic()
-                raise
-            self.uris.append(uri)
-            self.written += len(batch)
-            self.ok_count += sum(1 for o in batch if o.status == "ok")
-            self.error_count += sum(1 for o in batch if o.status == "error")
+                    uri = await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index, part_uid=part_uid)
+                self._pending.pop(0)
+                self.uris.append(uri)
+                self.written += len(batch)
+                self.ok_count += sum(1 for o in batch if o.status == "ok")
+                self.error_count += sum(1 for o in batch if o.status == "error")
 
 
 def _done_keys_under_current_config(
