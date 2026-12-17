@@ -607,7 +607,8 @@ def _done_keys_under_current_config(
             started.add(obs.endpoint_id)
             if obs.status == "ok":
                 done.add(obs.backfill_key)
-        elif obs.backfill_key in planned_keys:
+        elif obs.status == "ok" and obs.backfill_key in planned_keys:
+            # Only an ok row could be mistaken for a done cell; old-config error rows are simply superseded.
             stale.setdefault(obs.endpoint_id, set()).add(prior_manifest.run_id)
     for endpoint_id in sorted(set(stale) - started):
         msg = (

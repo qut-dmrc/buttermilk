@@ -107,3 +107,19 @@ async def test_new_config_with_only_error_rows_counts_as_started(tmp_path: Path)
         state["fail"] = False
         res = await buttermilk.collect(records=RECORDS, endpoints=[new], sink=sink)
     assert (res.skipped_backfill, res.ok_count) == (0, 3)
+
+
+async def test_old_config_with_only_error_rows_does_not_block_a_new_config(tmp_path: Path) -> None:
+    """Error rows are never counted as done, so they cannot be mistaken for the new config's results: nothing to refuse."""
+    sink = tmp_path / "obs.jsonl"
+    state = {"fail": True}
+
+    def responder(_: WireRequest) -> Reply:
+        return Reply.json({"error": {"message": "bad key"}}, status=401) if state["fail"] else Reply.json(chat_completion("ok"))
+
+    with serve(responder) as srv:
+        old = await buttermilk.collect(records=RECORDS, endpoints=[_ep(srv.base_url)], sink=sink)
+        assert old.error_count == 3
+        state["fail"] = False
+        new = await buttermilk.collect(records=RECORDS, endpoints=[_ep(srv.base_url, temperature=0.7)], sink=sink)
+    assert (new.skipped_backfill, new.ok_count) == (0, 3)
