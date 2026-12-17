@@ -12,11 +12,13 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import anyio
 import httpx
+from genai_prices.data_snapshot import DataSnapshot
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from buttermilk.adapters.openai import OpenAIAdapter
@@ -43,6 +45,7 @@ from buttermilk.config import (
     resolve_text_or_path,
     validate_env_syntax,
 )
+from buttermilk.cost import load_price_data, resolve_pricing
 from buttermilk.schemas import (
     SCHEMA_VERSION,
     ExecutionEnvMetadata,
@@ -79,6 +82,9 @@ class CollectResult(BaseModel):
     error_count: int = 0
     dry_run: bool = False
     pending_count: int = 0
+    # Sum of known LLM costs in this run (reported or calculated; not an invoice), and LLM rows whose cost is unknown.
+    cost_usd: Decimal = Decimal(0)
+    cost_unknown: int = 0
     _sink: ObservationSink | None = PrivateAttr(default=None)
 
     def read_observations(self, all_existing: bool = False) -> list[Observation]:
@@ -326,6 +332,8 @@ def _load_active_records(
 def _plan_cells(
     settings: _ActiveSettings,
     records: list[Record],
+    prices: DataSnapshot,
+    started_at: datetime,
 ) -> tuple[list[_PlannedCell], dict[str, ResolvedEndpoint], dict[str, ProvenanceSnapshot]]:
     planned: list[_PlannedCell] = []
     manifest_endpoints: dict[str, ResolvedEndpoint] = {}
@@ -353,6 +361,12 @@ def _plan_cells(
             provider=effective_provider,
             reference_fields=settings.reference_fields,
         )
+        # The provider is identified from the resolved URL, which is used here only and never recorded.
+        pricing = resolve_pricing(prices, ep.model, adapter.chat_completions_url(), started_at)
+        if pricing is None:
+            get_logger(endpoint=ep.id).warning(
+                "price_not_found", model=ep.model, detail="genai-prices has no price for this model and URL; cost will be null"
+            )
         wrapper = ObservableWrapper(
             endpoint_id=ep.id,
             endpoint_kind="llm",
@@ -367,6 +381,7 @@ def _plan_cells(
             adapter=adapter,
             api_key=api_key,
             redactions={**placeholder_values(ep.api_key), **({"[api_key]": api_key} if api_key else {})},
+            pricing=pricing,
         )
         wrapper.resolve_runtime_headers()  # fail at setup (and in --dry-run) on unset or malformed header values
         manifest_endpoints[ep.id] = ResolvedEndpoint(
@@ -398,6 +413,7 @@ def _plan_cells(
                     "headers": ep.headers,
                 }
             ),
+            prices=pricing.prices if pricing is not None else None,
         )
 
         ep_system_text = resolve_text_or_path(
@@ -533,6 +549,8 @@ class _StreamingObservationWriter:
         self.written = 0
         self.ok_count = 0
         self.error_count = 0
+        self.cost_usd = Decimal(0)
+        self.cost_unknown = 0
 
     async def add(self, obs: Observation) -> None:
         if not self._buffer:
@@ -570,6 +588,11 @@ class _StreamingObservationWriter:
             self.written += len(batch)
             self.ok_count += sum(1 for o in batch if o.status == "ok")
             self.error_count += sum(1 for o in batch if o.status == "error")
+            for o in batch:
+                if o.cost is not None and o.cost.total_usd is None:
+                    self.cost_unknown += 1
+                elif o.cost is not None and o.cost.total_usd is not None:
+                    self.cost_usd += o.cost.total_usd
 
 
 def _done_keys_under_current_config(
@@ -734,7 +757,13 @@ async def collect(
         shard_index=shard_index,
         shard_count=shard_count,
     )
-    planned, manifest_endpoints, provenance = _plan_cells(settings, loaded_records)
+    started_at = datetime.now(tz=UTC)
+    has_llm = bool(settings.llm_endpoints)
+    # A live run downloads current prices once; a dry run makes no network calls and uses the bundled data.
+    price_snapshot, price_data, refresh_failure = await anyio.to_thread.run_sync(lambda: load_price_data(refresh=has_llm and not dry_run))
+    if refresh_failure is not None:
+        get_logger().warning("price_refresh_failed", error=refresh_failure, using=price_data.data)
+    planned, manifest_endpoints, provenance = _plan_cells(settings, loaded_records, price_snapshot, started_at)
 
     sink_obj = ObservationSink(settings.sink)
     existing: set[ObservationKey] = set()
@@ -749,7 +778,7 @@ async def collect(
         schema_version=SCHEMA_VERSION,
         manifest_id=uuid.uuid4().hex,
         run_id=run_id,
-        created_at=datetime.now(tz=UTC),
+        created_at=started_at,
         buttermilk_version=_buttermilk_version(),
         study_git_sha=_git_sha(settings.base_dir),
         uv_lock_hash=_uv_lock_hash(settings.base_dir),
@@ -770,6 +799,7 @@ async def collect(
                 "shard_count": shard_count,
             },
         ),
+        prices=price_data if has_llm else None,
     )
 
     logger = get_logger(run_id=run_id)
@@ -828,6 +858,8 @@ async def collect(
         error_count=writer.error_count,
         dry_run=False,
         pending_count=len(todo),
+        cost_usd=writer.cost_usd,
+        cost_unknown=writer.cost_unknown,
     ).bind_sink(sink_obj)
 
 

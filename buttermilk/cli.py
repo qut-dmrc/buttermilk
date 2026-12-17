@@ -103,7 +103,8 @@ def collect_cmd(
     typer.echo(
         f"run_id={result.manifest.run_id} dry_run={result.dry_run} "
         f"pending={result.pending_count} skipped={result.skipped_backfill} "
-        f"ok={result.ok_count} error={result.error_count} sink={result.sink_uri}"
+        f"ok={result.ok_count} error={result.error_count} cost_usd={format(result.cost_usd.normalize(), 'f')} "
+        f"cost_unknown={result.cost_unknown} sink={result.sink_uri}"
     )
     if result.error_count:
         how = "re-run without --no-backfill" if not backfill else "re-run the same command"

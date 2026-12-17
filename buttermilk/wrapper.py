@@ -17,6 +17,7 @@ import httpx
 
 from buttermilk.adapters.openai import OpenAIAdapter
 from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
+from buttermilk.cost import ModelPricing, observation_cost
 from buttermilk.schemas import (
     Observation,
     ObservationRecordRef,
@@ -124,6 +125,7 @@ class ObservableWrapper:
         api_key: str | None = None,
         fn: HTTPHandler | None = None,
         redactions: Mapping[str, str] | None = None,
+        pricing: ModelPricing | None = None,
     ) -> None:
         self.endpoint_id = endpoint_id
         self.endpoint_kind = endpoint_kind
@@ -138,6 +140,7 @@ class ObservableWrapper:
         self.adapter = adapter
         self.api_key = api_key
         self.fn = fn
+        self.pricing = pricing
         # label -> secret value, removed from every error_message this wrapper records (raw_response stays untouched).
         self._extra_redactions = dict(redactions or {})
         if api_key:
@@ -252,6 +255,7 @@ class ObservableWrapper:
             raw_response=raw_response,
             parsed_output=parsed_output,
             usage=usage,
+            **(observation_cost(usage, self.pricing) if self.endpoint_kind == "llm" else {}),
             error_type=error_type,
             error_message=error_message,
             latency_ms=latency_ms,
