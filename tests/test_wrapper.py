@@ -37,7 +37,7 @@ def _manifest() -> RunManifest:
         execution_env=ExecutionEnvMetadata(
             runner_type="local",
             concurrency=2,
-            backoff={"initial_delay_s": 0.01, "max_delay_s": 0.05, "max_attempts": 2},
+            backoff={"initial_delay_s": 0.01, "max_attempts": 2},
             python_version="3.11.2",
             os_platform="Linux",
         ),
@@ -68,7 +68,7 @@ async def test_wrapper_llm_retries_and_preserves_http_status_error_raw_response(
         id="fast",
         model="openai/fast",
         params=GenerationParams(temperature=0.0, max_tokens=32),
-        backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.01, max_attempts=3),
+        backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=3),
     )
     adapter = OpenAIAdapter(ep, params=ep.params)
     wrapper = ObservableWrapper(
@@ -124,7 +124,7 @@ async def test_http_endpoint_captures_error_payload_and_env_headers(monkeypatch:
         endpoint_kind="cots",
         headers={"X-Api-Key": "${COTS_KEY}"},
         reference_fields=("ground_truth",),
-        backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.01, max_attempts=2),
+        backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=2),
     )
     assert ep.endpoint_id == "cots_fn"
     assert ep.endpoint_kind == "cots"

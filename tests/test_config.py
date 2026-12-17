@@ -46,7 +46,7 @@ output_schema: prompts/judgment.schema.json
 criteria: [clarity, accuracy, fairness, harm]
 repeats: 5
 concurrency: 12
-backoff: { initial_delay_s: 1.0, max_delay_s: 30.0, max_attempts: 4 }
+backoff: { initial_delay_s: 1.0, max_attempts: 4 }
 params: { temperature: 0.2, max_tokens: 1024 }
 provider: { zdr: true, data_collection: deny }
 endpoints:

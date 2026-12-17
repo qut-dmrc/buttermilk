@@ -205,18 +205,37 @@ class GenerationParams(BaseModel):
 
 
 class BackoffConfig(BaseModel):
-    """Operational retry policy, applied by httpx-retries in the HTTP client, plus the per-request timeout.
+    """How one endpoint's HTTP client waits, retries and times out.
 
-    max_attempts counts the first try; the wait before retry n is up to initial_delay_s * 2**(n-1) (full jitter) or the
-    server's Retry-After, and never more than max_delay_s.
+    Waits: a server's Retry-After is obeyed in full; without one, the wait starts at initial_delay_s and doubles,
+    without limit. 429s are retried for as long as the server asks, unless max_wait_s is set: then, when the next wait
+    would take the call's total waiting past it, the response (a 429, say) or the error is saved at once, never sent
+    early. 408, 5xx, 529, timeouts and network errors are also limited by max_attempts, which counts the first try
+    (a retried timeout may be billed again).
+
+    Time limits: connecting has connect_timeout_s; waiting for the answer has none unless read_timeout_s is set
+    (a non-streaming call sends nothing until the generation is finished). TCP keepalive notices a dead connection.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     initial_delay_s: float = Field(default=5.0, gt=0.0)
-    max_delay_s: float = Field(default=60.0, gt=0.0)
     max_attempts: int = Field(default=6, ge=1)
-    timeout_s: float = Field(default=300.0, gt=0.0)
+    max_wait_s: float | None = Field(default=None, gt=0.0)
+    connect_timeout_s: float = Field(default=30.0, gt=0.0)
+    read_timeout_s: float | None = Field(default=None, gt=0.0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _explain_replaced_settings(cls, data: Any) -> Any:
+        replaced = {
+            "max_delay_s": "was removed: Retry-After is obeyed in full and other waits double; max_wait_s limits a call's total waiting",
+            "timeout_s": "was replaced by connect_timeout_s (connecting) and read_timeout_s (waiting for the answer; no limit by default)",
+        }
+        if isinstance(data, dict) and (old := [key for key in replaced if key in data]):
+            msg = "; ".join(f"backoff.{key} {replaced[key]}" for key in old)
+            raise ValueError(msg)
+        return data
 
 
 class OpenRouterProviderConfig(BaseModel):
@@ -549,7 +568,8 @@ def _read_raw_rows_from_uri(uri: str) -> list[dict[str, Any]]:
         inner_lower = lower
 
     if inner_lower.endswith(".jsonl"):
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
+        # Split on "\n" only: splitlines() also splits on U+2028, U+0085 etc., which JSON leaves unescaped inside strings.
+        return [json.loads(line) for line in text.split("\n") if line.strip()]
     if inner_lower.endswith(".json"):
         parsed = json.loads(text)
         if not isinstance(parsed, list):

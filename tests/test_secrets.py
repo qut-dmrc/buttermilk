@@ -58,7 +58,7 @@ async def test_secrets_absent_from_every_output(
             api_key="${BM_LLM_KEY}",
             headers={"X-Extra": "${BM_LLM_KEY}"},
             params=GenerationParams(temperature=0.0, max_tokens=8),
-            backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=2),
+            backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=2),
         )
         base = srv.base_url
 
@@ -107,7 +107,7 @@ def _ep(base_url: str, **kwargs: object) -> LLMEndpoint:
         model="vendor/model_alias",
         base_url=base_url,
         params=GenerationParams(temperature=0.0, max_tokens=8),
-        backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1),
+        backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=1),
         **kwargs,  # type: ignore[arg-type]
     )
 

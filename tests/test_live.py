@@ -57,7 +57,7 @@ def _endpoints() -> list[LLMEndpoint]:
             base_url=os.environ["BM_LIVE_BASE_URL"],
             api_key="${BM_LIVE_TOKEN}",
             params=params,
-            backoff=BackoffConfig(initial_delay_s=1.0, max_delay_s=10.0, max_attempts=3, timeout_s=120.0),
+            backoff=BackoffConfig(initial_delay_s=1.0, max_attempts=3, read_timeout_s=120.0),
         )
         for i, model in enumerate(os.environ["BM_LIVE_MODELS"].split(","))
     ]

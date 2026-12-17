@@ -76,7 +76,7 @@ async def test_sink_append_only_gzip_and_null_safe_backfill_keys(tmp_path: Path)
         execution_env=ExecutionEnvMetadata(
             runner_type="local",
             concurrency=1,
-            backoff={"initial_delay_s": 1.0, "max_delay_s": 10.0, "max_attempts": 2},
+            backoff={"initial_delay_s": 1.0, "max_attempts": 2},
             python_version="3.11.2",
             os_platform="Linux",
         ),

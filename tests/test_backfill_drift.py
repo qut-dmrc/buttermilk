@@ -20,7 +20,7 @@ def _ep(base_url: str, *, temperature: float = 0.0, model: str = "vendor/model_a
         model=model,
         base_url=base_url,
         params=GenerationParams(temperature=temperature, max_tokens=8),
-        backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1),
+        backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=1),
     )
 
 

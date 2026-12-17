@@ -17,7 +17,7 @@ from tests.wire_server import Reply, chat_completion, serve
 
 pytestmark = pytest.mark.anyio
 RECORDS = [Record(record_id="a", content="x")]
-BACKOFF = BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1)
+BACKOFF = BackoffConfig(initial_delay_s=0.001, max_attempts=1)
 
 
 def _params(**kwargs: object) -> GenerationParams:

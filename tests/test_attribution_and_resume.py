@@ -62,7 +62,7 @@ def _endpoints(base_url: str) -> list[LLMEndpoint]:
             model=f"vendor/{alias}",
             base_url=base_url,
             params=GenerationParams(temperature=0.0, max_tokens=8),
-            backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1),
+            backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=1),
         )
         for alias in ("flagship", "fast")
     ]
@@ -201,7 +201,7 @@ import sys, anyio, buttermilk
 from buttermilk import LLMEndpoint, GenerationParams, BackoffConfig
 base_url, corpus, sink, prompt = sys.argv[1:5]
 ep = LLMEndpoint(id="flagship", model="vendor/flagship", base_url=base_url, params=GenerationParams(temperature=0.0, max_tokens=8),
-                 backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1))
+                 backoff=BackoffConfig(initial_delay_s=0.001, max_attempts=1))
 res = anyio.run(lambda: buttermilk.collect(corpus=corpus, endpoints=[ep], prompts=[prompt], criteria=["c"], concurrency=4, sink=sink))
 print("DONE", res.observations_written, flush=True)
 """

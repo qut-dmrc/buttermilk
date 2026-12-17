@@ -31,7 +31,7 @@ async def _sent(tmp_path: Path, *, model: str, vertex: bool, **params: Any) -> t
             id="m",
             model=model,
             params=GenerationParams.model_validate({"temperature": 0.0, "max_tokens": 8, **params}),
-            backoff=BackoffConfig(initial_delay_s=0.01, max_delay_s=0.02, max_attempts=1),
+            backoff=BackoffConfig(initial_delay_s=0.01, max_attempts=1),
             **url,
         )
         res = await buttermilk.collect(

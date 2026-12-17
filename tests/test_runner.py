@@ -46,7 +46,7 @@ output_schema: {tmp_path / "prompts" / "out.schema.json"}
 criteria: [clarity, accuracy]
 repeats: 1
 concurrency: 2
-backoff: {{ initial_delay_s: 0.001, max_delay_s: 0.01, max_attempts: 2 }}
+backoff: {{ initial_delay_s: 0.001, max_attempts: 2 }}
 params: {{ temperature: 0.1, max_tokens: 64 }}
 provider: {{ zdr: true, data_collection: deny }}
 endpoints:

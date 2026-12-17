@@ -2,18 +2,12 @@
   "$defs": {
     "BackoffConfig": {
       "additionalProperties": false,
-      "description": "Operational retry policy, applied by httpx-retries in the HTTP client, plus the per-request timeout.\n\nmax_attempts counts the first try; the wait before retry n is up to initial_delay_s * 2**(n-1) (full jitter) or the\nserver's Retry-After, and never more than max_delay_s.",
+      "description": "How one endpoint's HTTP client waits, retries and times out.\n\nWaits: a server's Retry-After is obeyed in full; without one, the wait starts at initial_delay_s and doubles,\nwithout limit. 429s are retried for as long as the server asks, unless max_wait_s is set: then, when the next wait\nwould take the call's total waiting past it, the response (a 429, say) or the error is saved at once, never sent\nearly. 408, 5xx, 529, timeouts and network errors are also limited by max_attempts, which counts the first try\n(a retried timeout may be billed again).\n\nTime limits: connecting has connect_timeout_s; waiting for the answer has none unless read_timeout_s is set\n(a non-streaming call sends nothing until the generation is finished). TCP keepalive notices a dead connection.",
       "properties": {
         "initial_delay_s": {
           "default": 5.0,
           "exclusiveMinimum": 0.0,
           "title": "Initial Delay S",
-          "type": "number"
-        },
-        "max_delay_s": {
-          "default": 60.0,
-          "exclusiveMinimum": 0.0,
-          "title": "Max Delay S",
           "type": "number"
         },
         "max_attempts": {
@@ -22,11 +16,37 @@
           "title": "Max Attempts",
           "type": "integer"
         },
-        "timeout_s": {
-          "default": 300.0,
+        "max_wait_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Wait S"
+        },
+        "connect_timeout_s": {
+          "default": 30.0,
           "exclusiveMinimum": 0.0,
-          "title": "Timeout S",
+          "title": "Connect Timeout S",
           "type": "number"
+        },
+        "read_timeout_s": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0.0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Read Timeout S"
         }
       },
       "title": "BackoffConfig",
