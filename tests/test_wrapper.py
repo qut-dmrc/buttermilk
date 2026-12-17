@@ -139,7 +139,7 @@ async def test_http_endpoint_captures_error_payload_and_env_headers(monkeypatch:
         obs = await ep.call(rec, _manifest(), client=client)
 
     assert obs.status == "error"
-    assert obs.error_type == "HTTPStatusError"
+    assert (obs.error_class, obs.error_type, obs.http_status, obs.error_message) == ("http", "400", 400, "bad_request")
     assert obs.raw_response == {"error": "bad_request", "detail": "synthetic failure"}
     assert obs.request_hash is None
     assert obs.criterion is None

@@ -64,72 +64,71 @@ def _part_to_openai_block(part: ContentPart) -> dict[str, Any]:
 
 
 class ProviderError(Exception):
-    """An OpenAI-compatible server reported an error inside an HTTP 2xx response body."""
+    """A 2xx body carrying an explicit error object; ``code`` is the platform's own code or type, if it sent one."""
+
+    def __init__(self, error: Any) -> None:
+        detail = error.get("message", error) if isinstance(error, dict) else error
+        super().__init__(detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False))
+        code = (error.get("code") if error.get("code") is not None else error.get("type")) if isinstance(error, dict) else None
+        self.code = None if code is None else str(code)
 
 
-class ModelRefusal(Exception):  # noqa: N818 - the class name is the stable Observation.error_type
-    """The model declined to answer (``message.refusal``). Recorded as status="error", error_type="ModelRefusal"."""
+class Refusal(Exception):  # noqa: N818 - recorded as error_class="refusal", not by its class name
+    """The OpenAI format's own non-answer signals: finish_reason "content_filter", or a non-empty message.refusal.
 
-
-class ContentFiltered(Exception):  # noqa: N818 - the class name is the stable Observation.error_type
-    """The provider's content filter blocked or cut the answer (``finish_reason="content_filter"``).
-
-    Recorded as status="error", error_type="ContentFiltered", even when partial content was returned, so a
-    filtered fragment is never mistaken for a complete answer.
+    ``signal`` names which: "content_filter" when the platform set that finish_reason (refusal text, if any, is kept
+    in the message), otherwise "refusal". Partial content under a content filter is not an answer either.
     """
 
+    def __init__(self, signal: str, platform_fields: str) -> None:
+        super().__init__(platform_fields)
+        self.signal = signal
 
-def _raise_if_declined(raw_response: dict[str, Any], message: dict[str, Any]) -> None:
-    """Raise ContentFiltered or ModelRefusal for a 2xx completion that is a block or a refusal rather than an answer."""
-    first = raw_response["choices"][0]
-    refusal = message.get("refusal")
-    refusal_text = refusal.strip() if isinstance(refusal, str) else ""
-    if first.get("finish_reason") == "content_filter":
-        detail = f": {refusal_text}" if refusal_text else ""
-        msg = f"Provider content filter blocked the completion (finish_reason=content_filter){detail}"
-        raise ContentFiltered(msg)
-    if refusal_text:
-        raise ModelRefusal(refusal_text)
+
+def _platform_fields(choice: dict[str, Any], message: dict[str, Any]) -> str:
+    """The finish_reason and any refusal exactly as the platform sent them."""
+    fields = {"finish_reason": choice.get("finish_reason")}
+    if message.get("refusal"):
+        fields["refusal"] = message["refusal"]
+    return ", ".join(f"{name}={json.dumps(value, ensure_ascii=False)}" for name, value in fields.items())
 
 
 def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
-    """Return choices[0].message, raising if the 2xx body is an error envelope or not a chat completion."""
-    top_error = raw_response.get("error")
-    if top_error:
-        detail = top_error.get("message", top_error) if isinstance(top_error, dict) else top_error
-        msg = f"Provider returned an error with a 2xx status: {detail}"
-        raise ProviderError(msg)
+    """Return choices[0].message, raising if the 2xx body is an error, a non-answer, or not a chat completion."""
+    if raw_response.get("error"):
+        raise ProviderError(raw_response["error"])
     choices = raw_response.get("choices")
     if not isinstance(choices, list) or not choices:
         msg = "Response JSON is missing non-empty 'choices'"
-        raise ProviderError(msg)
+        raise ValueError(msg)
     first = choices[0]
     if not isinstance(first, dict):
         msg = "Response JSON choices[0] is not an object"
-        raise ProviderError(msg)
-    choice_error = first.get("error")
-    if choice_error:
-        detail = choice_error.get("message", choice_error) if isinstance(choice_error, dict) else choice_error
-        msg = f"Provider returned an error in choices[0] with a 2xx status: {detail}"
-        raise ProviderError(msg)
+        raise ValueError(msg)
+    if first.get("error"):
+        raise ProviderError(first["error"])
     message = first.get("message")
-    if isinstance(message, dict):
-        return message
     if message is None and first.get("finish_reason"):
         # e.g. a reasoning model that spent max_tokens before emitting any message: a real, empty completion.
-        return {}
-    msg = "Response JSON choices[0] has neither a 'message' object nor a finish_reason"
-    raise ProviderError(msg)
+        message = {}
+    if not isinstance(message, dict):
+        msg = "Response JSON choices[0] has neither a 'message' object nor a finish_reason"
+        raise ValueError(msg)
+    if first.get("finish_reason") == "content_filter" or message.get("refusal"):
+        signal = "content_filter" if first.get("finish_reason") == "content_filter" else "refusal"
+        raise Refusal(signal, _platform_fields(first, message))
+    return message
 
 
 def _extract_assistant_text(raw_response: dict[str, Any]) -> str:
-    content = _first_choice_message(raw_response).get("content")
+    message = _first_choice_message(raw_response)
+    content = message.get("content")
     if isinstance(content, str):
         return content
     if isinstance(content, list):
         parts = [item.get("text", "") for item in content if isinstance(item, dict) and item.get("type") == "text"]
         return "".join(parts)
-    msg = "Assistant message content must be string or text block list"
+    msg = f"Assistant message has no text content ({_platform_fields(raw_response['choices'][0], message)})"
     raise ValueError(msg)
 
 
@@ -257,7 +256,7 @@ class OpenAIAdapter:
         output_schema: dict[str, Any] | None = None,
     ) -> ParsedResponse:
         """Validate optional structured output and extract usage without mutating raw_response."""
-        _raise_if_declined(raw_response, _first_choice_message(raw_response))
+        _first_choice_message(raw_response)
         raw_model = raw_response.get("model")
         provider_model_id = raw_model if isinstance(raw_model, str) and raw_model else self.endpoint.model
 

@@ -189,9 +189,11 @@ class ObservationSink:
         return results
 
     def existing_keys_sync(self, query: BackfillKeyFilter | None = None) -> set[ObservationKey]:
-        """Return NULL-safe backfill keys for existing status='ok' observations."""
+        """Return NULL-safe backfill keys for existing done observations (Observation.is_done)."""
         keys: set[ObservationKey] = set()
-        for obs in self.read_observations_sync(status="ok"):
+        for obs in self.read_observations_sync():
+            if not obs.is_done:
+                continue
             if query is not None:
                 if query.endpoint_id is not None and obs.endpoint_id != query.endpoint_id:
                     continue

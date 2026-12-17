@@ -338,6 +338,10 @@ class RunManifest(BaseModel):
         return value
 
 
+# Where a call failed, which is always known; never read from message text. See classify_error in wrapper.py.
+ErrorClass = Literal["connection", "http", "provider", "refusal", "invalid_response", "other"]
+
+
 class Observation(BaseModel):
     """Append-only JSONL observation envelope preserving untouched wire raw_response."""
 
@@ -363,8 +367,13 @@ class Observation(BaseModel):
     raw_response: dict[str, Any] | list[Any] | str | None = None
     parsed_output: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
+    error_class: ErrorClass | None = None  # absent on rows written before it existed
     error_type: str | None = None
     error_message: str | None = None
+    http_status: int | None = None
+    # Every response header as received, except Set-Cookie; None when no response arrived, on rows written before
+    # it existed, and for http_endpoint successes (the callable returns decoded data, not the response).
+    response_headers: dict[str, str] | None = None
     latency_ms: int = Field(ge=0)
     observed_at: datetime
 
@@ -387,12 +396,13 @@ class Observation(BaseModel):
             if self.raw_response is None:
                 msg = "Observation with status='ok' requires non-None raw_response"
                 raise ValueError(msg)
-            if self.error_type is not None or self.error_message is not None:
-                msg = "Observation with status='ok' must not set error_type or error_message"
+            if any(v is not None for v in (self.error_class, self.error_type, self.error_message, self.http_status)):
+                msg = "Observation with status='ok' must not set error_class, error_type, error_message or http_status"
                 raise ValueError(msg)
         else:
-            if not self.error_type:
-                msg = "Observation with status='error' requires non-empty error_type"
+            # A provider error without a code of its own has error_class but no error_type.
+            if not self.error_type and self.error_class is None:
+                msg = "Observation with status='error' requires error_class or a non-empty error_type"
                 raise ValueError(msg)
             if self.error_message is None:
                 msg = "Observation with status='error' requires error_message"
@@ -402,6 +412,11 @@ class Observation(BaseModel):
             msg = f"Observation with endpoint_kind={self.endpoint_kind!r} must keep prompt_id, criterion, and request_hash as None"
             raise ValueError(msg)
         return self
+
+    @property
+    def is_done(self) -> bool:
+        """True for a cell a resume must not ask again: an answer, or the platform's refusal to give one."""
+        return self.status == "ok" or self.error_class == "refusal"
 
     @property
     def backfill_key(self) -> ObservationKey:

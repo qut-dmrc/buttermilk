@@ -70,7 +70,7 @@ def collect_cmd(
     """Run or dry-run an observation sweep from buttermilk.yaml.
 
     Exit codes: 0 success; 1 failed before or while collecting (nothing further written);
-    2 finished but some observations have status="error" (re-run to backfill them);
+    2 finished but some observations have status="error" other than refusals (re-run to backfill them);
     130 interrupted by SIGINT; 143 terminated by SIGTERM (completed observations are flushed in both cases).
     """
     previous_sigterm = signal.getsignal(signal.SIGTERM)
@@ -103,7 +103,7 @@ def collect_cmd(
     typer.echo(
         f"run_id={result.manifest.run_id} dry_run={result.dry_run} "
         f"pending={result.pending_count} skipped={result.skipped_backfill} "
-        f"ok={result.ok_count} error={result.error_count} sink={result.sink_uri}"
+        f"ok={result.ok_count} refusal={result.refusal_count} error={result.error_count} sink={result.sink_uri}"
     )
     if result.error_count:
         how = "re-run without --no-backfill" if not backfill else "re-run the same command"
