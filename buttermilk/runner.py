@@ -30,6 +30,8 @@ from buttermilk.config import (
     OpenRouterProviderConfig,
     SinkConfig,
     assemble_system_block,
+    dump_config,
+    dump_endpoint,
     is_openrouter_url,
     load_raw_config,
     load_records,
@@ -168,8 +170,7 @@ def _load_base_raw_config(config: str | Path | CollectConfig | None) -> tuple[di
         cfg_path = Path(config)
         return load_raw_config(cfg_path), cfg_path.parent
     if isinstance(config, CollectConfig):
-        # exclude_unset keeps which fields the user set (e.g. chat_url without base_url) across re-validation.
-        return config.model_dump(mode="python", exclude_unset=True), Path.cwd()
+        return dump_config(config), Path.cwd()
     return {}, Path.cwd()
 
 
@@ -238,15 +239,11 @@ def _merge_active_settings(
     # headers are resolved only in memory when the request is built, and the manifest and config_hash record the
     # templates, so a token never reaches an output and rotating it does not look like a config change.
     secret_fields = ("base_url", "chat_url", "api_key", "headers")
-    resolved_llm_eps = [
-        LLMEndpoint.model_validate(
-            {
-                **resolve_env_placeholders({k: v for k, v in ep.model_dump().items() if k not in secret_fields}),
-                **{k: getattr(ep, k) for k in secret_fields if k in ep.model_fields_set},
-            }
-        )
-        for ep in final_llm_eps
-    ]
+    resolved_llm_eps = []
+    for ep in final_llm_eps:
+        dumped = dump_endpoint(ep)
+        resolved = resolve_env_placeholders({k: v for k, v in dumped.items() if k not in secret_fields})
+        resolved_llm_eps.append(LLMEndpoint.model_validate({**resolved, **{k: v for k, v in dumped.items() if k in secret_fields}}))
     for wrapper in custom_wrappers:
         validate_env_syntax(wrapper.headers)
         wrapper.resolve_runtime_headers()

@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from buttermilk import Observation, ObservationRecordRef, ObservationSink, SinkConfig
+import buttermilk
+from buttermilk import GenerationParams, LLMEndpoint, Observation, ObservationRecordRef, ObservationSink, Record, SinkConfig
 from buttermilk.runner import _StreamingObservationWriter
 from tests.commit_then_fail import check_retry_replaces_the_committed_part, fail_after_local_rename_once
 from tests.wire_server import Reply, chat_completion, serve
@@ -122,3 +123,35 @@ async def test_retry_after_a_committed_but_failed_write_replaces_the_part(tmp_pa
     fail_after_local_rename_once(monkeypatch)
     sink = ObservationSink(tmp_path / "out" / layout if layout != "dir" else tmp_path / "out")
     await check_retry_replaces_the_committed_part(sink, _obs)
+
+
+@pytest.mark.parametrize("layout", ["stem", "directory"])
+def test_new_part_names_carry_a_long_uid(tmp_path: Path, layout: str) -> None:
+    """An 8-hex uid collides in long runs (about one in five over 43,200 parts) and a collision replaces a batch."""
+    sink = ObservationSink(str(tmp_path / ("obs.jsonl" if layout == "stem" else "out")))
+    path = sink._write_observations_sync([_obs("a", "run1")], run_id="run1", shard_index=0)
+    uid = Path(path).name.split(".part-0000-")[-1] if layout == "stem" else Path(path).name.removeprefix("part-0000-")
+    uid = uid.split(".")[0]
+    assert len(uid) >= 16
+    assert all(ch in "0123456789abcdef" for ch in uid)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("layout", ["stem", "directory"])
+async def test_sinks_with_legacy_8_hex_part_names_are_still_read_and_resumed(tmp_path: Path, layout: str) -> None:
+    sink_uri = tmp_path / ("obs.jsonl" if layout == "stem" else "out")
+    records = [Record(record_id="a", content="x")]
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        ep = LLMEndpoint(id="m", model="vendor/m", base_url=srv.base_url, params=GenerationParams(temperature=0.0, max_tokens=8))
+        await buttermilk.collect(records=records, endpoints=[ep], sink=sink_uri)
+        parts = list(tmp_path.rglob("*part-*.jsonl*"))
+        assert len(parts) == 1
+        # Rename the part as an earlier release would have named it: an 8-hex uid.
+        part = parts[0]
+        prefix, _, rest = part.name.partition("part-0000-")
+        suffix = rest[rest.index(".") :]
+        part.rename(part.with_name(f"{prefix}part-0000-0123abcd{suffix}"))
+        assert len(ObservationSink(str(sink_uri)).read_observations_sync()) == 1
+        again = await buttermilk.collect(records=records, endpoints=[ep], sink=sink_uri)
+        assert len(srv.requests) == 1
+    assert again.skipped_backfill == 1

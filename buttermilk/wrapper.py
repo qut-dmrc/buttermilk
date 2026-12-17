@@ -18,6 +18,8 @@ import httpx
 from buttermilk.adapters.openai import OpenAIAdapter
 from buttermilk.config import (
     BackoffConfig,
+    credential_placeholder_labels,
+    credential_query_placeholder_labels,
     is_credential_header,
     placeholder_values,
     redact,
@@ -157,7 +159,9 @@ class ObservableWrapper:
         including literal values) are redacted whatever their length.
         """
         values = {**placeholder_values([self.base_url, self.headers]), **self._extra_redactions}
-        always = set(self._extra_redactions)
+        # A ${VAR} whose name says credential (GW_KEY, DB_PASS, ACCESS_ID, ...) is one wherever it is used.
+        # So is a ${VAR} that is the value of a credential-named query parameter (?key=${VAR}, &access_token=${VAR}).
+        always = set(self._extra_redactions) | credential_placeholder_labels(values) | credential_query_placeholder_labels(self.base_url)
         for name, template in self.headers.items():
             if is_credential_header(name):
                 found = placeholder_values(template)

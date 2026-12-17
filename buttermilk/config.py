@@ -105,13 +105,33 @@ def placeholder_values(value: Any, *, env: Mapping[str, str] | None = None) -> d
 # Below this length a value that is not a credential is left alone: replacing "1" or "eu" everywhere would garble
 # status codes, hosts and paths in the error text. Credentials are always redacted, whatever their length.
 REDACT_MIN_LENGTH = 8
-_CREDENTIAL_HEADER_HINTS = ("auth", "key", "token", "secret", "password", "cookie", "signature", "credential", "session")
+_CREDENTIAL_NAME_HINTS = ("auth", "key", "token", "secret", "pass", "access", "cookie", "signature", "credential", "session")
+
+
+def is_credential_name(name: str) -> bool:
+    """True for header or ${VAR} names that suggest a credential (Authorization, X-Api-Key, DB_PASS, ACCESS_ID, ...)."""
+    lowered = name.lower()
+    return any(hint in lowered for hint in _CREDENTIAL_NAME_HINTS)
 
 
 def is_credential_header(name: str) -> bool:
     """True for headers that carry credentials (Authorization, X-Api-Key, X-Auth-Token, Cookie, ...)."""
-    lowered = name.lower()
-    return any(hint in lowered for hint in _CREDENTIAL_HEADER_HINTS)
+    return is_credential_name(name)
+
+
+def credential_placeholder_labels(labels: Collection[str]) -> set[str]:
+    """The ``${VAR}`` labels among ``labels`` whose variable name suggests a credential (always redacted)."""
+    return {label for label in labels if label.startswith("${") and label.endswith("}") and is_credential_name(label[2:-1])}
+
+
+_QUERY_PLACEHOLDER_RE = re.compile(r"[?&;]([^=&;#?/]+)=(\$\{[A-Za-z_][A-Za-z0-9_]*\})")
+
+
+def credential_query_placeholder_labels(url_template: str | None) -> set[str]:
+    """The ``${VAR}`` labels used as the value of a URL query parameter whose name suggests a credential (``?key=``)."""
+    if not url_template:
+        return set()
+    return {match.group(2) for match in _QUERY_PLACEHOLDER_RE.finditer(url_template) if is_credential_name(match.group(1))}
 
 
 def _encoded_forms(value: str) -> set[str]:
@@ -410,10 +430,31 @@ def resolve_endpoint_api_key(endpoint: LLMEndpoint, *, env: Mapping[str, str] | 
     return None
 
 
+def dump_endpoint(endpoint: LLMEndpoint) -> dict[str, Any]:
+    """Full dump of an endpoint for re-validation, keeping a defaulted base_url out of a chat_url endpoint.
+
+    The dump is complete (not exclude_unset) because in-place edits to defaulted fields, such as
+    ``ep.headers["X"] = ...``, are not marked as set by pydantic and would otherwise be lost. The one field left
+    out is the default base_url of a chat_url endpoint, which would otherwise read as set and trip the
+    chat_url/base_url exclusivity check.
+    """
+    dumped = endpoint.model_dump(mode="python")
+    if endpoint.chat_url is not None and "base_url" not in endpoint.model_fields_set:
+        del dumped["base_url"]
+    return dumped
+
+
+def dump_config(config: CollectConfig) -> dict[str, Any]:
+    """Full dump of a CollectConfig for re-validation; see dump_endpoint."""
+    dumped = config.model_dump(mode="python")
+    dumped["endpoints"] = [dump_endpoint(ep) for ep in config.endpoints]
+    return dumped
+
+
 def resolve_config_env(config: CollectConfig, *, env: Mapping[str, str] | None = None) -> CollectConfig:
     """Return a copy of CollectConfig with all ${ENV_VAR} placeholders resolved strictly in memory."""
     environ = env if env is not None else os.environ
-    raw = config.model_dump(mode="python", exclude_unset=True)  # keep which fields the user set (chat_url vs base_url)
+    raw = dump_config(config)
     resolved = resolve_env_placeholders(raw, env=environ)
     return CollectConfig.model_validate(resolved)
 

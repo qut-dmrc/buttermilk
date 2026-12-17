@@ -91,7 +91,7 @@ Using `COALESCE(request_hash, '')` guarantees NULL-safe anti-joins when `request
 
 ## Schema Versioning and Append-Only Rules
 
-- JSONL writers validate every `Observation` envelope against the schema matching `schema_version` before atomic append/write (`part-<uuid>.jsonl` or `part-<uuid>.jsonl.gz`).
+- JSONL writers validate every `Observation` envelope against the schema matching `schema_version` before atomic append/write (`part-<uuid>.jsonl` or `part-<uuid>.jsonl.gz`, where `<uuid>` is 32 hex characters so parts of a long run cannot collide; sinks written with the earlier 8-hex part names are still read and resumed).
 - Additive optional fields increment `schema_version` minor (`2.1.0`); removing, renaming, or changing types increments major (`3.0.0`). Readers reject unknown major versions loudly.
 
 ## Verifiable Acceptance Criteria

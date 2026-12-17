@@ -30,12 +30,14 @@ class BackfillKeyFilter(BaseModel):
 
 
 _TMP_MARKER = ".buttermilk-tmp-"
-_PART_UID_RE = re.compile(r"[0-9a-f]{8}")
+_PART_UID_RE = re.compile(r"[0-9a-f]{32}")
+# Part uids written by earlier releases were 8 hex characters; sinks holding them are still read and resumed.
+_READABLE_PART_UID = r"(?:[0-9a-f]{32}|[0-9a-f]{8})"
 
 
 def new_part_uid() -> str:
-    """Return a fresh 8-hex-character part-file suffix."""
-    return uuid.uuid4().hex[:8]
+    """Return a fresh 32-hex-character part-file suffix (a full uuid4, so parts of a long run never collide)."""
+    return uuid.uuid4().hex
 
 
 def _atomic_write_bytes(fs: Any, path: str, payload: bytes) -> None:
@@ -133,7 +135,7 @@ class ObservationSink:
             raise ValueError(msg)
         fs, base_dir, stem, ext = self._fs_and_layout()
         if part_uid is not None and not _PART_UID_RE.fullmatch(part_uid):
-            msg = f"part_uid {part_uid!r} must be 8 lowercase hex characters"
+            msg = f"part_uid {part_uid!r} must be 32 lowercase hex characters"
             raise ValueError(msg)
         # A caller retrying a write passes the same part_uid, so the retry replaces a part that was committed
         # before the failure was reported instead of adding a second copy of the batch.
@@ -162,7 +164,7 @@ class ObservationSink:
                 posixpath.join(base_dir, "*.jsonl*"),
             ]
         # A stem sink "study.jsonl" must not pick up a sibling sink's parts such as "study.v2.<run>.part-...".
-        own_part = re.compile(rf"^{re.escape(stem)}(\.[^./]+\.part-\d{{4}}-[0-9a-f]{{8}})?\.jsonl(\.gz)?$") if stem is not None else None
+        own_part = re.compile(rf"^{re.escape(stem)}(\.[^./]+\.part-\d{{4}}-{_READABLE_PART_UID})?\.jsonl(\.gz)?$") if stem is not None else None
         found: list[str] = []
         for pattern in patterns:
             for path in fs.glob(pattern):

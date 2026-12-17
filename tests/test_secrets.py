@@ -237,3 +237,69 @@ async def test_short_api_key_is_always_redacted(tmp_path: Path, monkeypatch: pyt
         await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
     (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
     assert "k9" not in (obs.error_message or ""), obs.error_message
+
+
+@pytest.mark.parametrize(
+    ("var", "where"),
+    [("GW_KEY", "query"), ("ACCESS_CODE", "path"), ("DB_PASS", "query"), ("SVC_TOKEN", "path")],
+)
+async def test_short_credentials_named_by_their_variable_are_always_redacted_in_urls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, var: str, where: str
+) -> None:
+    """A credential under 8 characters in base_url is recognised by its ${VAR} name, not only by a header name."""
+    monkeypatch.setenv(var, "q7z")
+    with serve(lambda _: Reply.json({"error": "no"}, status=401)) as srv:
+        url = srv.base_url + (f"/v1?key=${{{var}}}" if where == "query" else f"/${{{var}}}/v1")
+        await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[_ep(url)], sink=tmp_path / "o.jsonl")
+        assert "q7z" in srv.requests[0].path  # the value really was sent
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert "q7z" not in (obs.error_message or ""), obs.error_message
+    assert f"${{{var}}}" in (obs.error_message or "")
+
+
+@pytest.mark.parametrize("var", ["DB_PASS", "ACCESS_ID", "SVC_SECRET"])
+async def test_short_credentials_named_by_their_variable_are_always_redacted_in_other_headers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, var: str
+) -> None:
+    monkeypatch.setenv(var, "q7z")
+
+    async def leaky(_: Record, client: httpx.AsyncClient) -> dict[str, object]:
+        msg = f"upstream rejected <{client.headers['X-Route']}>"
+        raise RuntimeError(msg)
+
+    ep = buttermilk.http_endpoint(leaky, endpoint_kind="cots", headers={"X-Route": f"${{{var}}}"})
+    await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert "q7z" not in (obs.error_message or ""), obs.error_message
+
+
+@pytest.mark.parametrize("header", ["X-Access-Id", "X-Db-Pass"])
+async def test_access_and_pass_headers_are_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, header: str) -> None:
+    monkeypatch.setenv("BM_SHORT", "q7z")
+
+    async def leaky(_: Record, client: httpx.AsyncClient) -> dict[str, object]:
+        msg = f"upstream rejected <{client.headers[header]}>"
+        raise RuntimeError(msg)
+
+    ep = buttermilk.http_endpoint(leaky, endpoint_kind="cots", headers={header: "${BM_SHORT}"})
+    await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert "q7z" not in (obs.error_message or ""), obs.error_message
+
+
+@pytest.mark.parametrize("param", ["key", "api_key", "access_token", "sig"])
+async def test_short_values_of_credential_named_query_parameters_are_always_redacted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, param: str
+) -> None:
+    monkeypatch.setenv("BM_VAL", "q7z")
+    with serve(lambda _: Reply.json({"error": "no"}, status=401)) as srv:
+        url = srv.base_url + f"/v1?region=eu&{param}=${{BM_VAL}}"
+        await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[_ep(url)], sink=tmp_path / "o.jsonl")
+        assert "q7z" in srv.requests[0].path
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    message = obs.error_message or ""
+    if param == "sig":  # not a credential name: a short value is left alone so it does not garble the message
+        assert "q7z" in message, message
+    else:
+        assert "q7z" not in message, message
+        assert "${BM_VAL}" in message
