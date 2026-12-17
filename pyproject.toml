@@ -57,6 +57,7 @@ mcp = ["mcp>=2.0.0"]
 [dependency-groups]
 dev = [
   "mypy>=1.18.2",
+  "opentelemetry-sdk>=1.30.0",
   "pre-commit>=4.3.0",
   "pytest>=8.3.2",
   "pytest-anyio>=0.0.0",

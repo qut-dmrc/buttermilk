@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, cast
@@ -13,6 +14,11 @@ import structlog
 from opentelemetry import trace
 
 _STATE: dict[str, bool] = {"configured": False}
+
+
+def _stderr_logger(*_args: Any) -> structlog.PrintLogger:
+    """Operational logs go to stderr so stdout stays free for command output."""
+    return structlog.PrintLogger(file=sys.stderr)
 
 
 def _ensure_structlog_configured() -> None:
@@ -25,7 +31,7 @@ def _ensure_structlog_configured() -> None:
             structlog.processors.TimeStamper(fmt="iso", utc=True),
             structlog.processors.JSONRenderer(),
         ],
-        logger_factory=structlog.PrintLoggerFactory(),
+        logger_factory=_stderr_logger,  # resolve sys.stderr per logger so redirected/captured stderr is honoured
         wrapper_class=structlog.stdlib.BoundLogger,
         cache_logger_on_first_use=False,
     )
