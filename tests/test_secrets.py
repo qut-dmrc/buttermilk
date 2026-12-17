@@ -144,7 +144,7 @@ async def test_secret_in_base_url_stays_out_of_manifest_errors_logs_and_spans(
     obs = buttermilk.ObservationSink(sink).read_observations_sync()
     assert res.error_count == 1
     assert obs[0].error_message is not None
-    assert "${GW_TOKEN}" in obs[0].error_message, obs[0].error_message  # the URL is still recognisable
+    assert obs[0].error_message == "nope"  # the platform's own message, not httpx's text with the URL
     assert res.manifest.endpoints["model_alias"].base_url == srv.base_url + "/${GW_TOKEN}/v1"
     persisted = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "study").rglob("*") if p.is_file())
     span_dump = "".join(s.to_json() for s in spans.get_finished_spans())

@@ -75,18 +75,22 @@ class CollectResult(BaseModel):
     observations_written: int = 0
     skipped_backfill: int = 0
     ok_count: int = 0
+    # Refused or content-filtered cells: status="error" but done (Observation.is_done), so not in error_count.
+    refusal_count: int = 0
     error_count: int = 0
     dry_run: bool = False
     pending_count: int = 0
     _sink: ObservationSink | None = PrivateAttr(default=None)
 
     def read_observations(self, all_existing: bool = False) -> list[Observation]:
-        """Return status='ok' observations from this run or across the full sink."""
+        """Return the done observations (Observation.is_done: ok rows and refusals) from this run or the full sink.
+
+        A refusal is data: the platform's answer to the request. Filter on ``status == "ok"`` for answers only.
+        """
         if self._sink is None:
             return []
-        if all_existing:
-            return self._sink.read_observations_sync(status="ok")
-        return self._sink.read_observations_sync(status="ok", run_id=self.manifest.run_id)
+        rows = self._sink.read_observations_sync() if all_existing else self._sink.read_observations_sync(run_id=self.manifest.run_id)
+        return [obs for obs in rows if obs.is_done]
 
     def bind_sink(self, sink: ObservationSink) -> CollectResult:
         """Attach runtime ObservationSink handle without altering model fields."""
@@ -526,6 +530,7 @@ class _StreamingObservationWriter:
         self.uris: list[str] = []
         self.written = 0
         self.ok_count = 0
+        self.refusal_count = 0
         self.error_count = 0
 
     async def add(self, obs: Observation) -> None:
@@ -563,7 +568,8 @@ class _StreamingObservationWriter:
             self.uris.append(uri)
             self.written += len(batch)
             self.ok_count += sum(1 for o in batch if o.status == "ok")
-            self.error_count += sum(1 for o in batch if o.status == "error")
+            self.refusal_count += sum(1 for o in batch if o.status == "error" and o.is_done)
+            self.error_count += sum(1 for o in batch if not o.is_done)
 
 
 def _done_keys_under_current_config(
@@ -597,7 +603,7 @@ def _done_keys_under_current_config(
         prior_ep = prior_manifest.endpoints.get(obs.endpoint_id)
         if prior_ep is not None and prior_ep.config_hash == current[obs.endpoint_id].config_hash:
             started.add(obs.endpoint_id)
-            if obs.status == "ok":
+            if obs.is_done:
                 done.add(obs.backfill_key)
         elif obs.backfill_key in planned_keys:
             stale.setdefault(obs.endpoint_id, set()).add(prior_manifest.run_id)
@@ -803,7 +809,9 @@ async def collect(
     if smoke is not None:
         await _verify_smoke_persistence(sink_obj, manifest, expected=writer.written)
 
-    logger.info("collect_finished", written=writer.written, ok=writer.ok_count, error=writer.error_count, parts=len(writer.uris))
+    logger.info(
+        "collect_finished", written=writer.written, ok=writer.ok_count, refusal=writer.refusal_count, error=writer.error_count, parts=len(writer.uris)
+    )
     return CollectResult(
         manifest=manifest,
         sink_uri=sink_obj.uri,
@@ -811,6 +819,7 @@ async def collect(
         observations_written=writer.written,
         skipped_backfill=skipped,
         ok_count=writer.ok_count,
+        refusal_count=writer.refusal_count,
         error_count=writer.error_count,
         dry_run=False,
         pending_count=len(todo),

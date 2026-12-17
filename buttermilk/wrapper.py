@@ -9,14 +9,15 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import httpx
 from httpx_retries import Retry, RetryTransport
 
-from buttermilk.adapters.openai import OpenAIAdapter
+from buttermilk.adapters.openai import OpenAIAdapter, ProviderError, Refusal
 from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
 from buttermilk.schemas import (
+    ErrorClass,
     Observation,
     ObservationRecordRef,
     Record,
@@ -31,11 +32,17 @@ HTTPHandler = Callable[[Record, httpx.AsyncClient], Awaitable[dict[str, Any] | l
 class _CapturedWireError(Exception):
     """Internal carrier preserving untouched wire raw_response when response parsing fails."""
 
-    def __init__(self, raw_response: dict[str, Any] | list[Any] | str, cause: Exception, attempt: int | None) -> None:
+    def __init__(self, raw_response: dict[str, Any] | list[Any] | str, cause: Exception, response: httpx.Response) -> None:
         super().__init__(str(cause))
         self.raw_response = raw_response
         self.cause = cause
-        self.attempt = attempt
+        self.attempt = _attempt(response)
+        self.response_headers = _response_headers(response)
+
+
+def _response_headers(response: httpx.Response) -> dict[str, str]:
+    """Every response header as received (repeated ones comma-joined by httpx), except Set-Cookie, a credential."""
+    return {name: value for name, value in response.headers.items() if name.lower() != "set-cookie"}
 
 
 def _attempt(response: httpx.Response) -> int | None:
@@ -50,11 +57,11 @@ def _decode_wire_body(response: httpx.Response) -> dict[str, Any] | list[Any] | 
     try:
         decoded = json.loads(text)
     except json.JSONDecodeError as exc:
-        raise _CapturedWireError(text, exc, _attempt(response)) from exc
+        raise _CapturedWireError(text, exc, response) from exc
     if isinstance(decoded, (dict, list)):
         return decoded
     msg = f"Response body is JSON {type(decoded).__name__}, expected an object or array"
-    raise _CapturedWireError(text, TypeError(msg), _attempt(response))
+    raise _CapturedWireError(text, TypeError(msg), response)
 
 
 def _extract_error_raw_response(exc: httpx.HTTPStatusError) -> dict[str, Any] | list[Any] | str | None:
@@ -66,6 +73,45 @@ def _extract_error_raw_response(exc: httpx.HTTPStatusError) -> dict[str, Any] | 
         pass
     text = exc.response.text
     return text if text else None
+
+
+class ErrorInfo(NamedTuple):
+    error_class: ErrorClass
+    error_type: str | None
+    error_message: str
+    http_status: int | None
+
+
+def _platform_message(body: dict[str, Any] | list[Any] | str | None) -> str | None:
+    """The platform's own message in an error body: error.message, error (a string), message, or the body text."""
+    if isinstance(body, str):
+        return body.strip() or None
+    if not isinstance(body, dict):
+        return None
+    error = body.get("error")
+    if isinstance(error, dict) and isinstance(error.get("message"), str):
+        return error["message"]
+    if isinstance(error, str):
+        return error
+    return body["message"] if isinstance(body.get("message"), str) else None
+
+
+def classify_error(exc: Exception) -> ErrorInfo:
+    """Class a failed call by where it failed (never by message text), keeping the platform's own values."""
+    if isinstance(exc, _CapturedWireError):  # a 2xx body arrived
+        cause = exc.cause
+        if isinstance(cause, ProviderError):
+            return ErrorInfo("provider", cause.code, str(cause), None)
+        if isinstance(cause, Refusal):
+            return ErrorInfo("refusal", cause.signal, str(cause), None)
+        return ErrorInfo("invalid_response", type(cause).__name__, str(cause), None)
+    if isinstance(exc, httpx.HTTPStatusError):  # httpx's own message adds the URL and hides the platform's
+        status = exc.response.status_code
+        message = _platform_message(_extract_error_raw_response(exc)) or exc.response.reason_phrase
+        return ErrorInfo("http", str(status), message, status)
+    if isinstance(exc, httpx.RequestError):  # no HTTP response arrived
+        return ErrorInfo("connection", type(exc).__name__, str(exc), None)
+    return ErrorInfo("other", type(exc).__name__, str(exc), None)
 
 
 def build_http_client(
@@ -152,7 +198,7 @@ class ObservableWrapper:
         prompt_template: str | None,
         criterion: str | None,
         output_schema: dict[str, Any] | None,
-    ) -> tuple[dict[str, Any] | list[Any] | str, dict[str, Any] | None, dict[str, Any] | None, str, int | None]:
+    ) -> tuple[dict[str, Any] | list[Any] | str, dict[str, Any] | None, dict[str, Any] | None, str, int | None, dict[str, str] | None]:
         if self.endpoint_kind == "llm":
             if self.adapter is None:
                 msg = f"LLM endpoint {self.endpoint_id!r} missing OpenAIAdapter"
@@ -179,13 +225,14 @@ class ObservableWrapper:
                     raise TypeError(msg)
                 parsed = self.adapter.parse_response(wire, output_schema=output_schema)
             except Exception as exc:
-                raise _CapturedWireError(wire_snapshot, exc, _attempt(response)) from exc
+                raise _CapturedWireError(wire_snapshot, exc, response) from exc
             return (
                 wire_snapshot,
                 parsed.parsed_output,
                 parsed.usage,
                 parsed.provider_model_id or self.provider_model_id,
                 _attempt(response),
+                _response_headers(response),
             )
 
         if self.fn is None:
@@ -196,7 +243,7 @@ class ObservableWrapper:
             msg = f"http_endpoint callable {self.endpoint_id!r} returned {type(raw_out).__name__}; expected decoded JSON (dict or list) or str"
             raise TypeError(msg)
         # The callable owns its responses, so how many tries they took is not visible here.
-        return copy.deepcopy(raw_out), None, None, self.provider_model_id, None
+        return copy.deepcopy(raw_out), None, None, self.provider_model_id, None, None
 
     def _build_observation(
         self,
@@ -213,8 +260,8 @@ class ObservableWrapper:
         raw_response: dict[str, Any] | list[Any] | str | None,
         parsed_output: dict[str, Any] | None,
         usage: dict[str, Any] | None,
-        error_type: str | None,
-        error_message: str | None,
+        error: ErrorInfo | None,
+        response_headers: dict[str, str] | None,
         latency_ms: int,
     ) -> Observation:
         return Observation(
@@ -237,8 +284,11 @@ class ObservableWrapper:
             raw_response=raw_response,
             parsed_output=parsed_output,
             usage=usage,
-            error_type=error_type,
-            error_message=error_message,
+            error_class=error.error_class if error else None,
+            error_type=error.error_type if error else None,
+            error_message=error.error_message if error else None,
+            http_status=error.http_status if error else None,
+            response_headers=response_headers,
             latency_ms=latency_ms,
             observed_at=datetime.now(tz=UTC),
         )
@@ -261,14 +311,16 @@ class ObservableWrapper:
         dict[str, Any] | None,
         dict[str, Any] | None,
         str,
-        str | None,
-        str | None,
+        ErrorInfo | None,
+        dict[str, str] | None,
     ]:
         raw_response: dict[str, Any] | list[Any] | str | None = None
         usage: dict[str, Any] | None = None
         attempt: int | None = None
+        response_headers: dict[str, str] | None = None
+        failure: Exception
         try:
-            raw_response, parsed_output, usage, provider_model_id, attempt = await self._invoke_once(
+            raw_response, parsed_output, usage, provider_model_id, attempt, response_headers = await self._invoke_once(
                 record,
                 manifest,
                 active_client,
@@ -278,23 +330,26 @@ class ObservableWrapper:
                 criterion=criterion,
                 output_schema=output_schema,
             )
-            return "ok", attempt, raw_response, parsed_output, usage, provider_model_id, None, None
+            return "ok", attempt, raw_response, parsed_output, usage, provider_model_id, None, response_headers
         except httpx.HTTPStatusError as exc:
             attempt = _attempt(exc.response)
             raw_response = _extract_error_raw_response(exc)
-            error_type, error_message = type(exc).__name__, str(exc)
+            response_headers = _response_headers(exc.response)
+            failure = exc
         except _CapturedWireError as exc:
             attempt = exc.attempt
             raw_response = exc.raw_response
-            error_type, error_message = type(exc.cause).__name__, str(exc.cause)
+            response_headers = exc.response_headers
+            failure = exc
             # Tokens were billed even though the output was unusable; keep cost accounting complete.
             raw_usage = raw_response.get("usage") if isinstance(raw_response, dict) else None
             usage = copy.deepcopy(raw_usage) if isinstance(raw_usage, dict) else None
         except Exception as exc:
-            error_type, error_message = type(exc).__name__, str(exc)
+            failure = exc
+        error = classify_error(failure)
         # httpx puts the request URL (and any ${VAR} resolved into it) in its messages; user code may echo headers.
-        error_message = redact(error_message, self.secret_values())
-        return "error", attempt, raw_response, None, usage, self.provider_model_id, error_type, error_message
+        error = error._replace(error_message=redact(error.error_message, self.secret_values()))
+        return "error", attempt, raw_response, None, usage, self.provider_model_id, error, response_headers
 
     async def call(
         self,
@@ -333,7 +388,7 @@ class ObservableWrapper:
                     "record_id": record.record_id,
                 },
             ):
-                status, attempt, raw_response, parsed_output, usage, provider_model_id, error_type, error_message = await self._invoke_and_capture(
+                status, attempt, raw_response, parsed_output, usage, provider_model_id, error, response_headers = await self._invoke_and_capture(
                     record,
                     manifest,
                     active_client,
@@ -348,6 +403,9 @@ class ObservableWrapper:
                 await active_client.aclose()
 
         latency_ms = max(0, int((time.monotonic() - t0) * 1000))
+        if response_headers is not None:  # a server may echo our key or token back in a header
+            secrets = self.secret_values()
+            response_headers = {name: redact(value, secrets) for name, value in response_headers.items()}
         obs = self._build_observation(
             record,
             manifest,
@@ -361,8 +419,8 @@ class ObservableWrapper:
             raw_response=raw_response,
             parsed_output=parsed_output,
             usage=usage,
-            error_type=error_type,
-            error_message=error_message,
+            error=error,
+            response_headers=response_headers,
             latency_ms=latency_ms,
         )
         logger.info(

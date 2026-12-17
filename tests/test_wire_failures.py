@@ -84,8 +84,7 @@ async def test_retryable_status_exhausts_then_records_terminal_error_with_wire_b
     (o,) = obs
     assert o.status == "error"
     assert o.attempt == FAST_BACKOFF.max_attempts
-    assert o.error_type == "HTTPStatusError"
-    assert str(status) in (o.error_message or "")
+    assert (o.error_class, o.error_type, o.http_status, o.error_message) == ("http", str(status), status, f"upstream {status}")
     assert o.raw_response == body
 
 
@@ -193,13 +192,13 @@ async def test_missing_choices_with_http_200_is_an_error_observation(tmp_path: P
         chat_completion(""),
         chat_completion(None, finish_reason="length"),
         chat_completion("trunc", finish_reason="length"),
-        chat_completion(None, refusal="I can't help with that."),
+        chat_completion("", refusal=""),
         {"id": "x", "model": "m", "choices": [{"index": 0, "finish_reason": "length", "logprobs": None}], "usage": {"completion_tokens": 20}},
     ],
-    ids=["empty", "length-no-content", "length-partial", "refusal", "length-no-message-object"],
+    ids=["empty", "length-no-content", "length-partial", "empty-refusal-field", "length-no-message-object"],
 )
 async def test_unstructured_edge_completions_are_ok_and_verbatim(tmp_path: Path, body: dict[str, Any]) -> None:
-    """Empty, truncated and refused completions are real model behaviour: recorded as ok, verbatim, for the study to judge."""
+    """Empty and truncated completions are real model output: recorded as ok, verbatim, for the study to judge."""
     with serve(lambda _: Reply.json(body)) as srv:
         res, obs = await _collect_one(tmp_path, srv.base_url)
     assert res.ok_count == 1
@@ -211,10 +210,9 @@ async def test_unstructured_edge_completions_are_ok_and_verbatim(tmp_path: Path,
     "body",
     [
         chat_completion('{"label": "tru', finish_reason="length"),
-        chat_completion(None, refusal="I can't help with that."),
         chat_completion('{"other": 1}'),
     ],
-    ids=["length-truncated-json", "refusal", "schema-mismatch"],
+    ids=["length-truncated-json", "schema-mismatch"],
 )
 async def test_structured_output_failures_are_errors_with_verbatim_raw(tmp_path: Path, body: dict[str, Any]) -> None:
     schema = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"], "additionalProperties": False}
