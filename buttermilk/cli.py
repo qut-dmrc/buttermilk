@@ -69,7 +69,8 @@ def collect_cmd(
         f"ok={result.ok_count} error={result.error_count} sink={result.sink_uri}"
     )
     if result.error_count:
-        typer.echo(f"{result.error_count} observation(s) recorded status=error; re-run the same command to retry only those cells.", err=True)
+        how = "re-run without --no-backfill" if not backfill else "re-run the same command"
+        typer.echo(f"{result.error_count} observation(s) recorded status=error; {how} to retry only those cells.", err=True)
         raise typer.Exit(code=EXIT_ERROR_OBSERVATIONS)
 
 

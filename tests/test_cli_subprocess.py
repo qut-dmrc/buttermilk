@@ -83,6 +83,16 @@ def test_exit_code_2_when_observations_failed(tmp_path: Path) -> None:
         assert len(srv.requests) == 3
     assert proc.returncode == 2, proc.stderr
     assert "ok=0 error=3" in proc.stdout
+    assert "re-run the same command to retry only those cells" in proc.stderr
+
+
+def test_exit_code_2_after_no_backfill_tells_you_to_drop_the_flag(tmp_path: Path) -> None:
+    """Re-running the same --no-backfill command would re-pay for every cell, not just the failed ones."""
+    with serve(lambda _: Reply.json({"error": {"message": "no such model"}}, status=404)) as srv:
+        cfg = _study(tmp_path, srv.base_url, n=2)
+        proc = _run(["collect", "--config", str(cfg), "--no-backfill"], cwd=tmp_path)
+    assert proc.returncode == 2, proc.stderr
+    assert "re-run without --no-backfill to retry only those cells" in proc.stderr
 
 
 @pytest.mark.parametrize(

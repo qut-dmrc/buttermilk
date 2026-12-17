@@ -545,37 +545,52 @@ class _StreamingObservationWriter:
             self.error_count += sum(1 for o in batch if o.status == "error")
 
 
-def _require_unchanged_endpoint_config(
-    prior_ok: list[Observation],
+def _done_keys_under_current_config(
+    prior: list[Observation],
     planned: list[_PlannedCell],
     current: dict[str, ResolvedEndpoint],
     sink: ObservationSink,
-) -> None:
-    """Refuse to backfill when a cell would be skipped on the strength of an observation made under a different endpoint config.
+) -> set[ObservationKey]:
+    """Return the backfill keys already collected *under the current endpoint config*, refusing when that is ambiguous.
 
-    The backfill key identifies an endpoint by its id only. Without this check, changing the model,
-    base_url, generation params, provider routing or reference_fields under an unchanged id would make
-    every cell look already done, and the old observations would be read as if they used the new config.
+    The backfill key identifies an endpoint by its id only, so a prior ok row counts as done only if the manifest it
+    was written under records the same config_hash for that endpoint (model, base_url, params, provider, headers,
+    reference_fields). If the sink holds rows that would match a planned cell but were made under another config, and
+    nothing at all under the current one, the researcher has changed the endpoint under the same id: refuse rather
+    than guess. One ``backfill=False`` run starts the new config; after that, resume works normally and counts only
+    rows made under it.
     """
-    planned_keys = {cell.backfill_key for cell in planned}
-    relevant = {(obs.endpoint_id, obs.manifest_id) for obs in prior_ok if obs.backfill_key in planned_keys}
+    relevant = [obs for obs in prior if obs.endpoint_id in current]
     if not relevant:
-        return
+        return set()
     manifests = sink.read_manifests_sync()
-    for endpoint_id, manifest_id in sorted(relevant):
-        prior_manifest = manifests.get(manifest_id)
+    planned_keys = {cell.backfill_key for cell in planned}
+    done: set[ObservationKey] = set()
+    started: set[str] = set()
+    stale: dict[str, set[str]] = {}
+    for obs in relevant:
+        prior_manifest = manifests.get(obs.manifest_id)
         if prior_manifest is None:
-            msg = f"Cannot verify backfill: observations for endpoint {endpoint_id!r} reference manifest {manifest_id!r}, which is missing from {sink.uri}"
+            msg = f"Cannot verify backfill: observations for endpoint {obs.endpoint_id!r} reference manifest {obs.manifest_id!r}, which is missing from {sink.uri}"
             raise ValueError(msg)
-        prior = prior_manifest.endpoints.get(endpoint_id)
-        if prior is None or prior.config_hash != current[endpoint_id].config_hash:
-            msg = (
-                f"Endpoint {endpoint_id!r} has changed since run {prior_manifest.run_id} wrote observations to {sink.uri} "
-                f"(config_hash {prior.config_hash if prior else None} -> {current[endpoint_id].config_hash}: model, base_url, params, "
-                "provider or reference_fields). Backfill would skip cells as if they were already done under the new config. "
-                "Use a new endpoint id or a new sink, or pass backfill=False / --no-backfill to collect duplicates deliberately."
-            )
-            raise ValueError(msg)
+        prior_ep = prior_manifest.endpoints.get(obs.endpoint_id)
+        if prior_ep is not None and prior_ep.config_hash == current[obs.endpoint_id].config_hash:
+            started.add(obs.endpoint_id)
+            if obs.status == "ok":
+                done.add(obs.backfill_key)
+        elif obs.backfill_key in planned_keys:
+            stale.setdefault(obs.endpoint_id, set()).add(prior_manifest.run_id)
+    for endpoint_id in sorted(set(stale) - started):
+        msg = (
+            f"Endpoint {endpoint_id!r} has changed since run(s) {sorted(stale[endpoint_id])} wrote observations to {sink.uri} "
+            f"(config_hash is now {current[endpoint_id].config_hash}: model, base_url, params, provider, headers or "
+            "reference_fields differ), and nothing has been collected under the new config yet. Rows made under the old "
+            "config are never counted as done for the new one. To start the new config in this sink, run once with "
+            "backfill=False / --no-backfill once (this re-collects every planned cell; old rows stay, tagged by their "
+            "manifest), then re-run normally to resume. Otherwise use a new endpoint id or a new sink."
+        )
+        raise ValueError(msg)
+    return done
 
 
 async def _execute_cells(
@@ -697,9 +712,8 @@ async def collect(
     sink_obj = ObservationSink(settings.sink)
     existing: set[ObservationKey] = set()
     if backfill:
-        prior_ok = await sink_obj.read_observations(status="ok")
-        _require_unchanged_endpoint_config(prior_ok, planned, manifest_endpoints, sink_obj)
-        existing = {obs.backfill_key for obs in prior_ok}
+        prior = await sink_obj.read_observations()
+        existing = _done_keys_under_current_config(prior, planned, manifest_endpoints, sink_obj)
     todo = [cell for cell in planned if cell.backfill_key not in existing]
     skipped = len(planned) - len(todo)
 

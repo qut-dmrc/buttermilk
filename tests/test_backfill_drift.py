@@ -9,7 +9,7 @@ import pytest
 
 import buttermilk
 from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Record
-from tests.wire_server import Reply, chat_completion, serve
+from tests.wire_server import Reply, WireRequest, chat_completion, serve
 
 pytestmark = pytest.mark.anyio
 
@@ -50,3 +50,60 @@ async def test_unchanged_config_still_backfills(tmp_path: Path) -> None:
         res = await buttermilk.collect(records=RECORDS, endpoints=[_ep(srv.base_url)], sink=sink)
     assert res.skipped_backfill == 2
     assert res.ok_count == 1
+
+
+async def test_changed_config_starts_with_one_no_backfill_run_then_resumes_normally(tmp_path: Path) -> None:
+    """Old-config rows must neither trap later runs in refusal nor force --no-backfill (and full re-billing) forever."""
+    sink = tmp_path / "obs.jsonl"
+    failing = {"r1"}
+
+    def responder(req: WireRequest) -> Reply:
+        if req.json()["messages"][-1]["content"] in {f"t{r[1:]}" for r in failing}:
+            return Reply.json({"error": {"message": "transient"}}, status=500)
+        return Reply.json(chat_completion("ok"))
+
+    with serve(responder) as srv:
+        failing_now = set(failing)
+        failing.clear()
+        await buttermilk.collect(records=RECORDS, endpoints=[_ep(srv.base_url)], sink=sink)  # config A, all ok
+        new = _ep(srv.base_url, temperature=0.7)
+        with pytest.raises(ValueError, match=r"backfill=False / --no-backfill once") as excinfo:
+            await buttermilk.collect(records=RECORDS, endpoints=[new], sink=sink)
+        assert "re-run normally" in str(excinfo.value)
+        assert len(srv.requests) == 3
+
+        failing.update(failing_now)
+        started = await buttermilk.collect(records=RECORDS, endpoints=[new], sink=sink, backfill=False)  # config B, r1 fails
+        assert (started.ok_count, started.error_count) == (2, 1)
+        failing.clear()
+
+        before = len(srv.requests)
+        resumed = await buttermilk.collect(records=RECORDS, endpoints=[new], sink=sink)
+        assert len(srv.requests) - before == 1, "only the failed config-B cell should be retried"
+        assert (resumed.skipped_backfill, resumed.ok_count) == (2, 1)
+
+        again = await buttermilk.collect(records=RECORDS, endpoints=[new], sink=sink, dry_run=True)
+        assert again.pending_count == 0
+
+        # Switching back to config A counts only config-A rows as done.
+        back = await buttermilk.collect(records=RECORDS, endpoints=[_ep(srv.base_url)], sink=sink, dry_run=True)
+        assert back.pending_count == 0
+
+
+async def test_new_config_with_only_error_rows_counts_as_started(tmp_path: Path) -> None:
+    """A --no-backfill run whose every call failed (e.g. an expired token) has still started the new config."""
+    sink = tmp_path / "obs.jsonl"
+    state = {"fail": False}
+
+    def responder(_: WireRequest) -> Reply:
+        return Reply.json({"error": {"message": "expired"}}, status=401) if state["fail"] else Reply.json(chat_completion("ok"))
+
+    with serve(responder) as srv:
+        await buttermilk.collect(records=RECORDS, endpoints=[_ep(srv.base_url)], sink=sink)
+        new = _ep(srv.base_url, temperature=0.7)
+        state["fail"] = True
+        failed = await buttermilk.collect(records=RECORDS, endpoints=[new], sink=sink, backfill=False)
+        assert failed.error_count == 3
+        state["fail"] = False
+        res = await buttermilk.collect(records=RECORDS, endpoints=[new], sink=sink)
+    assert (res.skipped_backfill, res.ok_count) == (0, 3)
