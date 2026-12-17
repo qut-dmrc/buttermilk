@@ -63,16 +63,39 @@ def _part_to_openai_block(part: ContentPart) -> dict[str, Any]:
     return {"type": "text", "text": f"[chunk {part.start_offset}:{part.end_offset}] {part.text or ''}".strip()}
 
 
-def _extract_assistant_text(raw_response: dict[str, Any]) -> str:
+class ProviderError(Exception):
+    """An OpenAI-compatible server reported an error inside an HTTP 2xx response body."""
+
+
+def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
+    """Return choices[0].message, raising if the 2xx body is an error envelope or not a chat completion."""
+    top_error = raw_response.get("error")
+    if top_error:
+        detail = top_error.get("message", top_error) if isinstance(top_error, dict) else top_error
+        msg = f"Provider returned an error with a 2xx status: {detail}"
+        raise ProviderError(msg)
     choices = raw_response.get("choices")
     if not isinstance(choices, list) or not choices:
         msg = "Response JSON is missing non-empty 'choices'"
-        raise ValueError(msg)
+        raise ProviderError(msg)
     first = choices[0]
-    if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
+    if not isinstance(first, dict):
+        msg = "Response JSON choices[0] is not an object"
+        raise ProviderError(msg)
+    choice_error = first.get("error")
+    if choice_error:
+        detail = choice_error.get("message", choice_error) if isinstance(choice_error, dict) else choice_error
+        msg = f"Provider returned an error in choices[0] with a 2xx status: {detail}"
+        raise ProviderError(msg)
+    message = first.get("message")
+    if not isinstance(message, dict):
         msg = "Response JSON choices[0] is missing 'message'"
-        raise ValueError(msg)
-    content = first["message"].get("content")
+        raise ProviderError(msg)
+    return message
+
+
+def _extract_assistant_text(raw_response: dict[str, Any]) -> str:
+    content = _first_choice_message(raw_response).get("content")
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -197,6 +220,7 @@ class OpenAIAdapter:
         output_schema: dict[str, Any] | None = None,
     ) -> ParsedResponse:
         """Validate optional structured output and extract usage without mutating raw_response."""
+        _first_choice_message(raw_response)
         raw_model = raw_response.get("model")
         provider_model_id = raw_model if isinstance(raw_model, str) and raw_model else self.endpoint.model
 

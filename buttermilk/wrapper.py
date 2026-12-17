@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import copy
+import json
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 import anyio
@@ -37,15 +39,67 @@ class _CapturedWireError(Exception):
         self.cause = cause
 
 
+def _decode_wire_body(response: httpx.Response) -> dict[str, Any] | list[Any] | str:
+    """Decode a 2xx body, keeping the exact wire text when it is not a JSON object or array."""
+    text = response.text
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise _CapturedWireError(text, exc) from exc
+    if isinstance(decoded, (dict, list)):
+        return decoded
+    msg = f"Response body is JSON {type(decoded).__name__}, expected an object or array"
+    raise _CapturedWireError(text, TypeError(msg))
+
+
 def _extract_error_raw_response(exc: httpx.HTTPStatusError) -> dict[str, Any] | list[Any] | str | None:
     try:
         decoded = exc.response.json()
-        if isinstance(decoded, (dict, list, str)):
+        if isinstance(decoded, (dict, list)):
             return decoded
     except Exception:
         pass
     text = exc.response.text
     return text if text else None
+
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    """Parse a Retry-After header (delta-seconds or HTTP-date) into seconds, or None if absent/invalid."""
+    value = response.headers.get("Retry-After")
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(tz=UTC)).total_seconds())
+
+
+def _backoff_delay(policy: BackoffConfig, attempt: int, retry_after: float | None = None) -> float:
+    """Exponential backoff, raised to any server Retry-After, never above max_delay_s."""
+    delay = policy.initial_delay_s * (2 ** (attempt - 1))
+    if retry_after is not None:
+        delay = max(delay, retry_after)
+    return min(policy.max_delay_s, delay)
+
+
+def build_http_client(*, headers: dict[str, str], policy: BackoffConfig, concurrency: int, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+    """Create an AsyncClient whose timeout and pool size follow the operational policy (not httpx's 5 s / 100 defaults)."""
+    kwargs: dict[str, Any] = {
+        "headers": headers,
+        "timeout": httpx.Timeout(policy.timeout_s),
+        "limits": httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency),
+    }
+    if transport is not None:
+        kwargs["transport"] = transport
+    return httpx.AsyncClient(**kwargs)
 
 
 class ObservableWrapper:
@@ -123,9 +177,12 @@ class ObservableWrapper:
                 headers=resolved_headers,
             )
             response.raise_for_status()
-            wire = response.json()
+            wire = _decode_wire_body(response)
             wire_snapshot = copy.deepcopy(wire)
             try:
+                if not isinstance(wire, dict):
+                    msg = f"Chat completion body must be a JSON object, got {type(wire).__name__}"
+                    raise TypeError(msg)
                 parsed = self.adapter.parse_response(wire, output_schema=output_schema)
             except Exception as exc:
                 raise _CapturedWireError(wire_snapshot, exc) from exc
@@ -140,6 +197,9 @@ class ObservableWrapper:
             msg = f"Endpoint {self.endpoint_id!r} missing callable fn"
             raise RuntimeError(msg)
         raw_out = await self.fn(record, client)
+        if not isinstance(raw_out, (dict, list, str)):
+            msg = f"http_endpoint callable {self.endpoint_id!r} returned {type(raw_out).__name__}; expected decoded JSON (dict or list) or str"
+            raise TypeError(msg)
         return copy.deepcopy(raw_out), None, None, self.provider_model_id
 
     def _build_observation(
@@ -237,13 +297,13 @@ class ObservableWrapper:
                 raw_response = _extract_error_raw_response(exc)
                 error_type, error_message = type(exc).__name__, str(exc)
                 if exc.response.status_code in _RETRYABLE_STATUS_CODES and attempt < policy.max_attempts:
-                    await sleeper(min(policy.max_delay_s, policy.initial_delay_s * (2 ** (attempt - 1))))
+                    await sleeper(_backoff_delay(policy, attempt, _retry_after_seconds(exc.response)))
                     continue
                 break
             except httpx.RequestError as exc:
                 error_type, error_message = type(exc).__name__, str(exc)
                 if attempt < policy.max_attempts:
-                    await sleeper(min(policy.max_delay_s, policy.initial_delay_s * (2 ** (attempt - 1))))
+                    await sleeper(_backoff_delay(policy, attempt))
                     continue
                 break
             except _CapturedWireError as exc:
@@ -279,7 +339,7 @@ class ObservableWrapper:
 
         t0 = time.monotonic()
         owns_client = client is None
-        active_client = client or httpx.AsyncClient(headers=resolved_headers)
+        active_client = client or build_http_client(headers=resolved_headers, policy=policy, concurrency=1)
         if not owns_client and resolved_headers:
             for h_key, h_val in resolved_headers.items():
                 active_client.headers.setdefault(h_key, h_val)

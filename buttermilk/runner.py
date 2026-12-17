@@ -7,8 +7,9 @@ import hashlib
 import importlib.metadata
 import platform
 import subprocess
+import time
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -54,7 +55,11 @@ from buttermilk.schemas import (
 )
 from buttermilk.sink import ObservationSink
 from buttermilk.telemetry import configure_otel_if_enabled, get_logger
-from buttermilk.wrapper import ObservableWrapper
+from buttermilk.wrapper import ObservableWrapper, build_http_client
+
+# Flush completed observations to a new immutable part file at least this often, bounding loss on a hard kill.
+FLUSH_MAX_OBSERVATIONS = 500
+FLUSH_MAX_AGE_S = 2.0
 
 
 class CollectResult(BaseModel):
@@ -466,15 +471,46 @@ def _plan_cells(
     return planned, manifest_endpoints, provenance
 
 
+class _StreamingObservationWriter:
+    """Persist observations in small immutable part files as they complete, so an interrupted run keeps its paid-for results."""
+
+    def __init__(self, sink: ObservationSink, *, run_id: str, shard_index: int, max_buffer: int, max_age_s: float) -> None:
+        self._sink = sink
+        self._run_id = run_id
+        self._shard_index = shard_index
+        self._max_buffer = max_buffer
+        self._max_age_s = max_age_s
+        self._buffer: list[Observation] = []
+        self._last_flush = time.monotonic()
+        self.uris: list[str] = []
+        self.written = 0
+        self.ok_count = 0
+        self.error_count = 0
+
+    async def add(self, obs: Observation) -> None:
+        self._buffer.append(obs)
+        if len(self._buffer) >= self._max_buffer or time.monotonic() - self._last_flush >= self._max_age_s:
+            await self.flush()
+
+    async def flush(self) -> None:
+        if not self._buffer:
+            return
+        batch, self._buffer = self._buffer, []
+        self._last_flush = time.monotonic()
+        self.uris.append(await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index))
+        self.written += len(batch)
+        self.ok_count += sum(1 for o in batch if o.status == "ok")
+        self.error_count += sum(1 for o in batch if o.status == "error")
+
+
 async def _execute_cells(
     todo: list[_PlannedCell],
     manifest: RunManifest,
     *,
     default_concurrency: int,
     transport: httpx.AsyncBaseTransport | None,
-) -> list[Observation]:
-    results: list[Observation | None] = [None] * len(todo)
-
+    on_observation: Callable[[Observation], Awaitable[None]],
+) -> None:
     # Group sequentially by endpoint to preserve prefix-major cache locality while bounding per-endpoint concurrency
     idx = 0
     while idx < len(todo):
@@ -486,16 +522,18 @@ async def _execute_cells(
         wrapper = todo[idx].wrapper
         conc = wrapper.concurrency if wrapper.concurrency is not None else default_concurrency
         limiter = anyio.Semaphore(conc)
-        ep_headers = wrapper.resolve_runtime_headers()
-        client_kwargs: dict[str, Any] = {"headers": ep_headers}
-        if transport is not None:
-            client_kwargs["transport"] = transport
+        client = build_http_client(
+            headers=wrapper.resolve_runtime_headers(),
+            policy=wrapper.backoff or BackoffConfig(),
+            concurrency=conc,
+            transport=transport,
+        )
 
-        async with httpx.AsyncClient(**client_kwargs) as client:
+        async with client:
 
-            async def _run_one(pos: int, cell: _PlannedCell, sem: anyio.Semaphore = limiter, http: httpx.AsyncClient = client) -> None:
+            async def _run_one(cell: _PlannedCell, sem: anyio.Semaphore = limiter, http: httpx.AsyncClient = client) -> None:
                 async with sem:
-                    results[pos] = await cell.wrapper.call(
+                    obs = await cell.wrapper.call(
                         cell.record,
                         manifest,
                         client=http,
@@ -507,14 +545,13 @@ async def _execute_cells(
                         request_hash=cell.request_hash,
                         repeat_idx=cell.repeat_idx,
                     )
+                await on_observation(obs)
 
             async with anyio.create_task_group() as tg:
                 for pos in range(idx, end):
-                    tg.start_soon(_run_one, pos, todo[pos])
+                    tg.start_soon(_run_one, todo[pos])
 
         idx = end
-
-    return [obs for obs in results if obs is not None]
 
 
 async def collect(
@@ -628,28 +665,50 @@ async def collect(
         ).bind_sink(sink_obj)
 
     await sink_obj.write_manifest(manifest)
-    observations = await _execute_cells(
-        todo,
-        manifest,
-        default_concurrency=settings.concurrency,
-        transport=transport,
+    writer = _StreamingObservationWriter(
+        sink_obj,
+        run_id=run_id,
+        shard_index=shard_index,
+        max_buffer=FLUSH_MAX_OBSERVATIONS,
+        max_age_s=FLUSH_MAX_AGE_S,
     )
+    try:
+        await _execute_cells(
+            todo,
+            manifest,
+            default_concurrency=settings.concurrency,
+            transport=transport,
+            on_observation=writer.add,
+        )
+    finally:
+        # Persist everything that completed even when the run is cancelled (Ctrl-C, SIGTERM) or a cell raised.
+        with anyio.CancelScope(shield=True):
+            await writer.flush()
 
-    obs_uris: list[str] = []
-    if observations:
-        part_uri = await sink_obj.write_observations(observations, run_id=run_id, shard_index=shard_index)
-        obs_uris.append(part_uri)
+    if smoke is not None:
+        await _verify_smoke_persistence(sink_obj, manifest, expected=writer.written)
 
-    ok_count = sum(1 for o in observations if o.status == "ok")
-    error_count = sum(1 for o in observations if o.status == "error")
+    logger.info("collect_finished", written=writer.written, ok=writer.ok_count, error=writer.error_count, parts=len(writer.uris))
     return CollectResult(
         manifest=manifest,
         sink_uri=sink_obj.uri,
-        observation_uris=obs_uris,
-        observations_written=len(observations),
+        observation_uris=writer.uris,
+        observations_written=writer.written,
         skipped_backfill=skipped,
-        ok_count=ok_count,
-        error_count=error_count,
+        ok_count=writer.ok_count,
+        error_count=writer.error_count,
         dry_run=False,
         pending_count=len(todo),
     ).bind_sink(sink_obj)
+
+
+async def _verify_smoke_persistence(sink: ObservationSink, manifest: RunManifest, *, expected: int) -> None:
+    """--smoke contract: read back this run's manifest and observations and fail loudly if anything is missing."""
+    stored = await sink.read_observations(run_id=manifest.run_id)
+    if len(stored) != expected:
+        msg = f"Smoke check failed: wrote {expected} observations for run {manifest.run_id} but read back {len(stored)} from {sink.uri}"
+        raise RuntimeError(msg)
+    persisted = await sink.read_manifest(manifest.manifest_id)
+    if persisted != manifest:
+        msg = f"Smoke check failed: manifest {manifest.manifest_id} read back from {sink.uri} does not match the written manifest"
+        raise RuntimeError(msg)

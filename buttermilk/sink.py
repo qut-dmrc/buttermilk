@@ -6,6 +6,7 @@ from __future__ import annotations
 import gzip
 import json
 import posixpath
+import re
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
@@ -26,6 +27,26 @@ class BackfillKeyFilter(BaseModel):
 
     endpoint_id: str | None = None
     model_alias: str | None = None
+
+
+_TMP_MARKER = ".buttermilk-tmp-"
+
+
+def _atomic_write_bytes(fs: Any, path: str, payload: bytes) -> None:
+    """Write a complete object/file so readers never observe a partial part file.
+
+    Object stores (s3, gcs, ...) only make an object visible once its upload completes, so a direct
+    write is already atomic. Local filesystems are written to a hidden temporary name and renamed.
+    """
+    protocols = fs.protocol if isinstance(fs.protocol, tuple) else (fs.protocol,)
+    if "file" in protocols or "local" in protocols:
+        tmp_path = posixpath.join(posixpath.dirname(path), f"{_TMP_MARKER}{uuid.uuid4().hex}")
+        with fs.open(tmp_path, "wb") as fh:
+            fh.write(payload)
+        fs.mv(tmp_path, path)
+        return
+    with fs.open(path, "wb") as fh:
+        fh.write(payload)
 
 
 class ObservationSink:
@@ -67,9 +88,15 @@ class ObservationSink:
         manifest_path = posixpath.join(base_dir, "manifests", f"manifest_{manifest.manifest_id}.json")
         fs.makedirs(posixpath.dirname(manifest_path), exist_ok=True)
         payload = manifest.model_dump_json(indent=2) + "\n"
-        with fs.open(manifest_path, "wb") as fh:
-            fh.write(payload.encode("utf-8"))
+        _atomic_write_bytes(fs, manifest_path, payload.encode("utf-8"))
         return manifest_path
+
+    def read_manifest_sync(self, manifest_id: str) -> RunManifest:
+        """Read and validate one persisted RunManifest by id."""
+        fs, base_dir, _, _ = self._fs_and_layout()
+        manifest_path = posixpath.join(base_dir, "manifests", f"manifest_{manifest_id}.json")
+        with fs.open(manifest_path, "rb") as fh:
+            return RunManifest.model_validate_json(fh.read())
 
     def _write_observations_sync(
         self,
@@ -84,6 +111,9 @@ class ObservationSink:
 
         validated = [Observation.model_validate(obs.model_dump(mode="python")) for obs in observations]
         resolved_run_id = run_id or validated[0].run_id
+        if not resolved_run_id or any(ch in resolved_run_id for ch in "./\\=") or resolved_run_id != resolved_run_id.strip():
+            msg = f"run_id {resolved_run_id!r} must be non-empty and must not contain '.', '/', '\\' or '='"
+            raise ValueError(msg)
         fs, base_dir, stem, ext = self._fs_and_layout()
         uid = uuid.uuid4().hex[:8]
         if stem is not None:
@@ -93,12 +123,8 @@ class ObservationSink:
 
         fs.makedirs(posixpath.dirname(part_path), exist_ok=True)
         lines = "".join(obs.model_dump_json() + "\n" for obs in validated).encode("utf-8")
-        with fs.open(part_path, "wb") as fh:
-            if ext.endswith(".gz"):
-                with gzip.GzipFile(fileobj=fh, mode="wb") as gz:
-                    gz.write(lines)
-            else:
-                fh.write(lines)
+        payload = gzip.compress(lines, mtime=0) if ext.endswith(".gz") else lines
+        _atomic_write_bytes(fs, part_path, payload)
         return part_path
 
     def _candidate_part_paths(self, fs: Any, base_dir: str, stem: str | None) -> list[str]:
@@ -113,9 +139,14 @@ class ObservationSink:
                 posixpath.join(base_dir, "observations", "**", "*.jsonl*"),
                 posixpath.join(base_dir, "*.jsonl*"),
             ]
+        # A stem sink "study.jsonl" must not pick up a sibling sink's parts such as "study.v2.<run>.part-...".
+        own_part = re.compile(rf"^{re.escape(stem)}(\.[^./]+\.part-\d{{4}}-[0-9a-f]{{8}})?\.jsonl(\.gz)?$") if stem is not None else None
         found: list[str] = []
         for pattern in patterns:
             for path in fs.glob(pattern):
+                name = posixpath.basename(path)
+                if name.startswith(_TMP_MARKER) or (own_part is not None and not own_part.match(name)):
+                    continue
                 if path not in found and fs.isfile(path):
                     found.append(path)
         return sorted(found)
@@ -162,6 +193,10 @@ class ObservationSink:
     async def write_manifest(self, manifest: RunManifest) -> str:
         """Persist immutable RunManifest JSON once."""
         return await anyio.to_thread.run_sync(self._write_manifest_sync, manifest)
+
+    async def read_manifest(self, manifest_id: str) -> RunManifest:
+        """Read and validate one persisted RunManifest by id."""
+        return await anyio.to_thread.run_sync(self.read_manifest_sync, manifest_id)
 
     async def write_observations(
         self,

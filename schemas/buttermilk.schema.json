@@ -21,6 +21,12 @@
           "minimum": 1,
           "title": "Max Attempts",
           "type": "integer"
+        },
+        "timeout_s": {
+          "default": 300.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Timeout S",
+          "type": "number"
         }
       },
       "title": "BackoffConfig",

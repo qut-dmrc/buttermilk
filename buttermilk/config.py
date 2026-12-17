@@ -99,6 +99,7 @@ class BackoffConfig(BaseModel):
     initial_delay_s: float = Field(default=1.0, gt=0.0)
     max_delay_s: float = Field(default=60.0, gt=0.0)
     max_attempts: int = Field(default=5, ge=1)
+    timeout_s: float = Field(default=300.0, gt=0.0)
 
 
 class OpenRouterProviderConfig(BaseModel):
