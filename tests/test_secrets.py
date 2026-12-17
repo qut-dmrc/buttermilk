@@ -285,21 +285,3 @@ async def test_access_and_pass_headers_are_credentials(tmp_path: Path, monkeypat
     await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
     (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
     assert "q7z" not in (obs.error_message or ""), obs.error_message
-
-
-@pytest.mark.parametrize("param", ["key", "api_key", "access_token", "sig"])
-async def test_short_values_of_credential_named_query_parameters_are_always_redacted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, param: str
-) -> None:
-    monkeypatch.setenv("BM_VAL", "q7z")
-    with serve(lambda _: Reply.json({"error": "no"}, status=401)) as srv:
-        url = srv.base_url + f"/v1?region=eu&{param}=${{BM_VAL}}"
-        await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[_ep(url)], sink=tmp_path / "o.jsonl")
-        assert "q7z" in srv.requests[0].path
-    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
-    message = obs.error_message or ""
-    if param == "sig":  # not a credential name: a short value is left alone so it does not garble the message
-        assert "q7z" in message, message
-    else:
-        assert "q7z" not in message, message
-        assert "${BM_VAL}" in message

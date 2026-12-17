@@ -124,16 +124,6 @@ def credential_placeholder_labels(labels: Collection[str]) -> set[str]:
     return {label for label in labels if label.startswith("${") and label.endswith("}") and is_credential_name(label[2:-1])}
 
 
-_QUERY_PLACEHOLDER_RE = re.compile(r"[?&;]([^=&;#?/]+)=(\$\{[A-Za-z_][A-Za-z0-9_]*\})")
-
-
-def credential_query_placeholder_labels(url_template: str | None) -> set[str]:
-    """The ``${VAR}`` labels used as the value of a URL query parameter whose name suggests a credential (``?key=``)."""
-    if not url_template:
-        return set()
-    return {match.group(2) for match in _QUERY_PLACEHOLDER_RE.finditer(url_template) if is_credential_name(match.group(1))}
-
-
 def _encoded_forms(value: str) -> set[str]:
     """The value plus the percent-encoded forms an HTTP client may print in a URL."""
     return {value, quote(value, safe=""), quote(value, safe="/"), quote_plus(value)}
