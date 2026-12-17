@@ -233,6 +233,8 @@ async def test_structured_output_failures_are_errors_with_verbatim_raw(tmp_path:
     assert res.error_count == 1
     assert obs[0].parsed_output is None
     assert obs[0].raw_response == body
+    # Billed tokens are surfaced even when the output failed validation, so cost accounting stays complete.
+    assert obs[0].usage == body["usage"]
     assert len(srv.requests) == 1
 
 

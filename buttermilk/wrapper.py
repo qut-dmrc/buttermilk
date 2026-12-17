@@ -311,6 +311,9 @@ class ObservableWrapper:
             except _CapturedWireError as exc:
                 raw_response = exc.raw_response
                 error_type, error_message = type(exc.cause).__name__, str(exc.cause)
+                # Tokens were billed even though the output was unusable; keep cost accounting complete.
+                raw_usage = raw_response.get("usage") if isinstance(raw_response, dict) else None
+                usage = copy.deepcopy(raw_usage) if isinstance(raw_usage, dict) else None
                 break
             except Exception as exc:
                 error_type, error_message = type(exc).__name__, str(exc)
