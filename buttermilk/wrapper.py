@@ -403,6 +403,9 @@ class ObservableWrapper:
                 await active_client.aclose()
 
         latency_ms = max(0, int((time.monotonic() - t0) * 1000))
+        if response_headers is not None:  # a server may echo our key or token back in a header
+            secrets = self.secret_values()
+            response_headers = {name: redact(value, secrets) for name, value in response_headers.items()}
         obs = self._build_observation(
             record,
             manifest,

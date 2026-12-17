@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 import buttermilk
 from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Observation, Record
 from buttermilk.cli import app
+from buttermilk.schemas import SCHEMA_VERSION
 from tests.wire_server import Reply, chat_completion, serve
 
 pytestmark = pytest.mark.anyio
@@ -206,6 +207,7 @@ def test_cli_does_not_exit_2_for_refusals_alone_and_counts_them(tmp_path: Path) 
 
 def test_rows_without_an_error_class_still_load_and_are_not_done() -> None:
     legacy = {
+        "schema_version": "2.0.0",
         "observation_id": "o", "run_id": "r", "manifest_id": "m", "record_id": "a", "record_hash": "h",
         "record_hashes": [{"record_id": "a", "record_hash": "h"}], "endpoint_id": "m", "endpoint_kind": "llm",
         "model_alias": "m", "provider_model_id": "m", "repeat_idx": 0, "attempt": 1, "status": "error",
@@ -272,3 +274,45 @@ async def test_http_endpoint_keeps_headers_of_an_error_response_only(tmp_path: P
     assert {k.lower(): v for k, v in (failed.response_headers or {}).items()}["x-request-id"] == "req-123"
     assert ok.status == "ok"
     assert ok.response_headers is None  # the callable returns decoded data, not the response
+
+
+async def test_saved_header_values_are_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server that echoes our key in a response header must not put it in the dataset."""
+    monkeypatch.setenv("BM_ECHO_KEY", "sk-ECHOED-SECRET-123")
+    with serve(lambda req: Reply.json(chat_completion("fine"), headers={"X-Echo-Auth": req.headers["authorization"]})) as srv:
+        ep = _ep(srv.base_url).model_copy(update={"api_key": "${BM_ECHO_KEY}"})
+        obs = await _one(tmp_path, ep)
+    echoed = {k.lower(): v for k, v in (obs.response_headers or {}).items()}["x-echo-auth"]
+    assert "ECHOED-SECRET" not in echoed
+    assert "ECHOED-SECRET" not in "".join(p.read_text(encoding="utf-8") for p in tmp_path.rglob("*.jsonl"))
+
+
+@pytest.mark.parametrize("refusal", [True, {}, {"reason": "x"}, " ", "", None], ids=["true", "empty-object", "object", "blank", "empty", "null"])
+async def test_only_a_non_blank_string_refusal_is_a_refusal(tmp_path: Path, refusal: object) -> None:
+    body = chat_completion("fine", refusal=refusal)
+    with serve(lambda _: Reply.json(body)) as srv:
+        obs = await _one(tmp_path, _ep(srv.base_url))
+    assert obs.status == "ok", obs.error_message
+    assert obs.raw_response == body
+
+
+async def test_read_observations_returns_refusals_with_ok_rows(tmp_path: Path) -> None:
+    """A refusal is data: read_observations() uses the same is_done definition as backfill."""
+    refused, _ = REFUSALS["refusal-content-null"]
+    records = [Record(record_id="refused", content="r"), Record(record_id="answered", content="a"), Record(record_id="failed", content="f")]
+
+    def responder(req: Any) -> Reply:
+        if b'"r"' in req.body:
+            return Reply.json(refused)
+        if b'"a"' in req.body:
+            return Reply.json(chat_completion("fine"))
+        return Reply.json({"error": "bad"}, status=400)
+
+    with serve(responder) as srv:
+        res = await buttermilk.collect(records=records, endpoints=[_ep(srv.base_url)], sink=tmp_path / "o.jsonl")
+    for rows in (res.read_observations(), res.read_observations(all_existing=True)):
+        assert sorted(o.record_id for o in rows) == ["answered", "refused"]
+
+
+def test_observations_and_manifests_are_schema_2_1_0() -> None:
+    assert SCHEMA_VERSION == "2.1.0"

@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "2.0.0"
+SCHEMA_VERSION = "2.1.0"
 SUPPORTED_MAJOR_VERSION = 2
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")

@@ -74,7 +74,7 @@ class ProviderError(Exception):
 
 
 class Refusal(Exception):  # noqa: N818 - recorded as error_class="refusal", not by its class name
-    """The OpenAI format's own non-answer signals: finish_reason "content_filter", or a non-empty message.refusal.
+    """The OpenAI format's own non-answer signals: finish_reason "content_filter", or a non-blank string message.refusal.
 
     ``signal`` names which: "content_filter" when the platform set that finish_reason (refusal text, if any, is kept
     in the message), otherwise "refusal". Partial content under a content filter is not an answer either.
@@ -114,7 +114,8 @@ def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(message, dict):
         msg = "Response JSON choices[0] has neither a 'message' object nor a finish_reason"
         raise ValueError(msg)
-    if first.get("finish_reason") == "content_filter" or message.get("refusal"):
+    refusal = message.get("refusal")
+    if first.get("finish_reason") == "content_filter" or (isinstance(refusal, str) and refusal.strip()):
         signal = "content_filter" if first.get("finish_reason") == "content_filter" else "refusal"
         raise Refusal(signal, _platform_fields(first, message))
     return message

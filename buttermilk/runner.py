@@ -83,12 +83,14 @@ class CollectResult(BaseModel):
     _sink: ObservationSink | None = PrivateAttr(default=None)
 
     def read_observations(self, all_existing: bool = False) -> list[Observation]:
-        """Return status='ok' observations from this run or across the full sink."""
+        """Return the done observations (Observation.is_done: ok rows and refusals) from this run or the full sink.
+
+        A refusal is data: the platform's answer to the request. Filter on ``status == "ok"`` for answers only.
+        """
         if self._sink is None:
             return []
-        if all_existing:
-            return self._sink.read_observations_sync(status="ok")
-        return self._sink.read_observations_sync(status="ok", run_id=self.manifest.run_id)
+        rows = self._sink.read_observations_sync() if all_existing else self._sink.read_observations_sync(run_id=self.manifest.run_id)
+        return [obs for obs in rows if obs.is_done]
 
     def bind_sink(self, sink: ObservationSink) -> CollectResult:
         """Attach runtime ObservationSink handle without altering model fields."""
