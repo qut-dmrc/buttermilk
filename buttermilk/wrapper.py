@@ -73,17 +73,15 @@ class _CallLog:
     tries: int = 0
     requests: list[SentRequest] = field(default_factory=list)
     failed: list[FailedAttempt] = field(default_factory=list)
-    _request_index: dict[int, int] = field(default_factory=dict)
     _by_outcome: dict[int, FailedAttempt] = field(default_factory=dict)
     _unlogged: dict[int, tuple[int, str | None]] = field(default_factory=dict)  # id(failed) -> (try number, message)
 
     def tried(self, request: httpx.Request, started_at: datetime, outcome: httpx.Response | Exception) -> None:
         self.tries += 1
-        if id(request) not in self._request_index:
-            self._request_index[id(request)] = len(self.requests)
+        if (index := request.extensions.get("buttermilk_request_index")) is None:  # first try of this request
+            index = request.extensions["buttermilk_request_index"] = len(self.requests)
             url = redact(str(request.url.copy_with(query=None, fragment=None)), self.secrets)
             self.requests.append(SentRequest(method=request.method, url=url, body=_decode_body(request.content)))
-        index = self._request_index[id(request)]
         if isinstance(outcome, httpx.Response):
             if outcome.status_code < 400:
                 return
@@ -92,6 +90,7 @@ class _CallLog:
                 request=index, started_at=started_at, http_status=outcome.status_code, response_headers=headers, body=_decode_body(outcome.content)
             )
             message = _platform_message(failed.body if not isinstance(failed.body, list) else None)
+            message = redact(message, self.secrets) if message is not None else None
         else:
             message = redact(str(outcome), self.secrets)
             failed = FailedAttempt(request=index, started_at=started_at, error_type=type(outcome).__name__, error_message=message)
@@ -101,7 +100,7 @@ class _CallLog:
 
     def waiting(self, outcome: httpx.Response | Exception, wait_s: float, waited_s: float) -> None:
         """Note the wait that follows a failed try, and log the try with it before the wait starts."""
-        if (failed := self._by_outcome.get(id(outcome))) is not None:
+        if (failed := self._by_outcome.pop(id(outcome), None)) is not None:
             failed.wait_s = wait_s
             self._log(failed, waited_s=waited_s)
 
@@ -136,6 +135,7 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         log, started_at = _CALL_LOG.get(), datetime.now(tz=UTC)
+        await request.aread()  # an upload or streamed body, read once: recordable, and the same bytes on every retry
         try:
             response = await self._inner.handle_async_request(request)
             await response.aread()

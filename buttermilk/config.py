@@ -225,6 +225,18 @@ class BackoffConfig(BaseModel):
     connect_timeout_s: float = Field(default=30.0, gt=0.0)
     read_timeout_s: float | None = Field(default=None, gt=0.0)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _explain_replaced_settings(cls, data: Any) -> Any:
+        replaced = {
+            "max_delay_s": "was removed: Retry-After is obeyed in full and other waits double; max_wait_s limits a call's total waiting",
+            "timeout_s": "was replaced by connect_timeout_s (connecting) and read_timeout_s (waiting for the answer; no limit by default)",
+        }
+        if isinstance(data, dict) and (old := [key for key in replaced if key in data]):
+            msg = "; ".join(f"backoff.{key} {replaced[key]}" for key in old)
+            raise ValueError(msg)
+        return data
+
 
 class OpenRouterProviderConfig(BaseModel):
     """OpenRouter provider/ZDR routing policy."""

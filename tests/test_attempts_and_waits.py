@@ -199,6 +199,88 @@ async def test_http_endpoint_callables_record_every_request_and_failed_try(
     assert failed.wait_s == clock[0]
 
 
+async def _callable_run(tmp_path: Path, fn: Any) -> Observation:
+    endpoint = buttermilk.http_endpoint(fn, backoff=BackoffConfig(initial_delay_s=0.1))
+    await buttermilk.collect(records=[Record(record_id="r1", content="hi")], endpoints=[endpoint], sink=tmp_path / "o.jsonl")
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    return obs
+
+
+def _busy_once() -> Any:
+    return _sequence(Reply.json({"error": "busy"}, status=503), Reply.json({"ok": True}))
+
+
+async def test_a_callable_uploading_a_file_is_recorded_and_retried_with_the_same_bytes(tmp_path: Path, clock: list[float]) -> None:
+    with serve(_busy_once()) as srv:
+
+        async def upload(record: Record, client: httpx.AsyncClient) -> dict[str, Any]:
+            response = await client.post(f"{srv.base_url}/upload", files={"file": ("post.txt", record.content.encode(), "text/plain")})
+            response.raise_for_status()
+            return dict(response.json())
+
+        obs = await _callable_run(tmp_path, upload)
+    assert obs.status == "ok"
+    first, second = srv.requests
+    assert first.body == second.body
+    assert b'filename="post.txt"' in first.body
+    ((sent,), (failed,)) = obs.requests or [], obs.failed_attempts or []
+    assert sent.body == first.body.decode()  # the exact bytes sent
+    assert (failed.request, failed.http_status) == (0, 503)
+
+
+async def test_a_callable_streaming_its_body_is_recorded_and_retried_with_the_same_bytes(tmp_path: Path, clock: list[float]) -> None:
+    with serve(_busy_once()) as srv:
+
+        async def stream(record: Record, client: httpx.AsyncClient) -> dict[str, Any]:
+            async def chunks() -> Any:
+                yield b'{"text": '
+                yield json.dumps(record.content).encode() + b"}"
+
+            response = await client.post(f"{srv.base_url}/score", content=chunks())
+            response.raise_for_status()
+            return dict(response.json())
+
+        obs = await _callable_run(tmp_path, stream)
+    assert obs.status == "ok"
+    assert [r.body for r in srv.requests] == [b'{"text": "hi"}'] * 2
+    ((sent,), (failed,)) = obs.requests or [], obs.failed_attempts or []
+    assert (sent.body, failed.request, failed.http_status) == ({"text": "hi"}, 0, 503)
+
+
+async def test_many_sequential_requests_each_get_their_own_record(tmp_path: Path, clock: list[float]) -> None:
+    seen: dict[int, int] = {}
+
+    def responder(req: WireRequest) -> Reply:
+        n = req.json()["n"]
+        seen[n] = seen.get(n, 0) + 1
+        return Reply.json({"error": "busy"}, status=500) if n % 50 == 7 and seen[n] == 1 else Reply.json({"n": n})
+
+    with serve(responder) as srv:
+
+        async def many(record: Record, client: httpx.AsyncClient) -> dict[str, Any]:
+            for n in range(200):
+                (await client.post(f"{srv.base_url}/score", json={"n": n})).raise_for_status()
+            return {"done": True}
+
+        obs = await _callable_run(tmp_path, many)
+    assert obs.status == "ok"
+    assert [r.body for r in obs.requests or []] == [{"n": n} for n in range(200)]
+    failed = obs.failed_attempts or []
+    assert [(obs.requests or [])[f.request].body for f in failed] == [{"n": n} for n in (7, 57, 107, 157)]
+
+
+async def test_an_echoed_key_is_redacted_in_the_log_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    echoed = Reply.json({"error": {"message": f"Incorrect API key provided: {SECRET}"}}, status=401)
+    with serve(lambda _: echoed) as srv:
+        obs = await _one(tmp_path, srv.base_url, BackoffConfig(), monkeypatch)
+    assert obs.status == "error"
+    logged = [json.loads(line) for line in capsys.readouterr().err.splitlines() if '"attempt_failed"' in line]
+    assert [e["http_status"] for e in logged] == [401]
+    assert "Incorrect API key provided" in logged[0]["message"]
+    assert SECRET not in json.dumps(logged)
+    assert SECRET not in (obs.error_message or "")
+
+
 async def test_waiting_for_a_free_connection_never_times_out(tmp_path: Path) -> None:
     # One connection, two cells, each answer slower than the connect limit: the second cell waits in our own pool.
     backoff = BackoffConfig(max_attempts=1, connect_timeout_s=0.1)

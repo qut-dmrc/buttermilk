@@ -423,3 +423,9 @@ async def test_a_schema_that_cannot_be_applied_is_not_counted_as_the_models_answ
     with serve(lambda _: Reply.json(chat_completion('{"label": "x"}'))) as srv:
         obs = await _one(tmp_path, _ep(srv.base_url), output_schema=unresolvable)
     assert (obs.status, obs.error_class, obs.is_done) == ("error", "other", False)
+
+
+@pytest.mark.parametrize(("old", "named"), [("max_delay_s", "max_wait_s"), ("timeout_s", "read_timeout_s")])
+def test_a_removed_backoff_setting_names_its_replacement(old: str, named: str) -> None:
+    with pytest.raises(ValueError, match=named):
+        BackoffConfig.model_validate({old: 30})
