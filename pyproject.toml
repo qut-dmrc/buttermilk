@@ -122,6 +122,9 @@ markers = [
   "demo: slow tests with manual verification",
   "slow: tests taking over 10s",
   "endtoend: end-to-end tests requiring external environment",
+  "packaging: builds the wheel and installs it into a clean venv (needs uv and package index access)",
+  "extras: exercises an optional extra ([s3], [gcs], [otel], [dlt], [mcp]) against a local stand-in; needs that extra installed",
+  "live: makes real, billed API calls; skipped unless the BM_LIVE_* environment variables are set",
 ]
 testpaths = ["tests"]
 norecursedirs = ["docs", "*.egg-info", "*.egg", ".git", ".tox", ".venv"]
@@ -130,7 +133,7 @@ addopts = [
   "-rfEX",
   "--tb=short",
   "-m",
-  "not demo and not slow and not integration and not endtoend",
+  "not demo and not slow and not integration and not endtoend and not packaging and not extras and not live",
 ]
 
 [tool.ruff]
