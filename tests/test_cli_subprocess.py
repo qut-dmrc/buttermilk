@@ -84,7 +84,7 @@ def test_exit_code_2_when_observations_failed(tmp_path: Path) -> None:
         proc = _run(["collect", "--config", str(cfg)], cwd=tmp_path)
         assert len(srv.requests) == 3
     assert proc.returncode == 2, proc.stderr
-    assert "ok=0 refusal=0 error=3" in proc.stdout
+    assert "ok=0 refusal=0 invalid_output=0 error=3" in proc.stdout
     assert "re-run the same command to retry only those cells" in proc.stderr
 
 
