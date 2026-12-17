@@ -67,6 +67,31 @@ class ProviderError(Exception):
     """An OpenAI-compatible server reported an error inside an HTTP 2xx response body."""
 
 
+class ModelRefusal(Exception):  # noqa: N818 - the class name is the stable Observation.error_type
+    """The model declined to answer (``message.refusal``). Recorded as status="error", error_type="ModelRefusal"."""
+
+
+class ContentFiltered(Exception):  # noqa: N818 - the class name is the stable Observation.error_type
+    """The provider's content filter blocked or cut the answer (``finish_reason="content_filter"``).
+
+    Recorded as status="error", error_type="ContentFiltered", even when partial content was returned, so a
+    filtered fragment is never mistaken for a complete answer.
+    """
+
+
+def _raise_if_declined(raw_response: dict[str, Any], message: dict[str, Any]) -> None:
+    """Raise ContentFiltered or ModelRefusal for a 2xx completion that is a block or a refusal rather than an answer."""
+    first = raw_response["choices"][0]
+    refusal = message.get("refusal")
+    refusal_text = refusal.strip() if isinstance(refusal, str) else ""
+    if first.get("finish_reason") == "content_filter":
+        detail = f": {refusal_text}" if refusal_text else ""
+        msg = f"Provider content filter blocked the completion (finish_reason=content_filter){detail}"
+        raise ContentFiltered(msg)
+    if refusal_text:
+        raise ModelRefusal(refusal_text)
+
+
 def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
     """Return choices[0].message, raising if the 2xx body is an error envelope or not a chat completion."""
     top_error = raw_response.get("error")
@@ -232,7 +257,7 @@ class OpenAIAdapter:
         output_schema: dict[str, Any] | None = None,
     ) -> ParsedResponse:
         """Validate optional structured output and extract usage without mutating raw_response."""
-        _first_choice_message(raw_response)
+        _raise_if_declined(raw_response, _first_choice_message(raw_response))
         raw_model = raw_response.get("model")
         provider_model_id = raw_model if isinstance(raw_model, str) and raw_model else self.endpoint.model
 

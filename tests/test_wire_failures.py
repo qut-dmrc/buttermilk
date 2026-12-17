@@ -203,13 +203,13 @@ async def test_missing_choices_with_http_200_is_an_error_observation(tmp_path: P
         chat_completion(""),
         chat_completion(None, finish_reason="length"),
         chat_completion("trunc", finish_reason="length"),
-        chat_completion(None, refusal="I can't help with that."),
+        chat_completion("", refusal=""),
         {"id": "x", "model": "m", "choices": [{"index": 0, "finish_reason": "length", "logprobs": None}], "usage": {"completion_tokens": 20}},
     ],
-    ids=["empty", "length-no-content", "length-partial", "refusal", "length-no-message-object"],
+    ids=["empty", "length-no-content", "length-partial", "empty-refusal-field", "length-no-message-object"],
 )
 async def test_unstructured_edge_completions_are_ok_and_verbatim(tmp_path: Path, body: dict[str, Any]) -> None:
-    """Empty, truncated and refused completions are real model behaviour: recorded as ok, verbatim, for the study to judge."""
+    """Empty and truncated completions are real model output: recorded as ok, verbatim, for the study to judge."""
     with serve(lambda _: Reply.json(body)) as srv:
         res, obs = await _collect_one(tmp_path, srv.base_url)
     assert res.ok_count == 1
@@ -221,12 +221,11 @@ async def test_unstructured_edge_completions_are_ok_and_verbatim(tmp_path: Path,
     "body",
     [
         chat_completion('{"label": "tru', finish_reason="length"),
-        chat_completion(None, refusal="I can't help with that."),
         chat_completion('{"other": 1}'),
     ],
-    ids=["length-truncated-json", "refusal", "schema-mismatch"],
+    ids=["length-truncated-json", "schema-mismatch"],
 )
-async def test_structured_output_failures_are_errors_with_verbatim_raw(tmp_path: Path, body: dict[str, Any]) -> None:
+async def test_structured_output_failures_are_errors_with_verbatim_raw(tmp_path: Path, body: dict[str, Any], request: pytest.FixtureRequest) -> None:
     schema = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"], "additionalProperties": False}
     with serve(lambda _: Reply.json(body)) as srv:
         res, obs = await _collect_one(tmp_path, srv.base_url, output_schema=schema)
@@ -236,6 +235,8 @@ async def test_structured_output_failures_are_errors_with_verbatim_raw(tmp_path:
     # Billed tokens are surfaced even when the output failed validation, so cost accounting stays complete.
     assert obs[0].usage == body["usage"]
     assert len(srv.requests) == 1
+    expected_type = {"length-truncated-json": "JSONDecodeError", "schema-mismatch": "ValidationError"}
+    assert obs[0].error_type == expected_type[request.node.callspec.id]
 
 
 async def test_raw_response_equals_wire_json_exactly_on_success(tmp_path: Path) -> None:
@@ -262,3 +263,58 @@ async def test_generation_slower_than_httpx_default_timeout_succeeds(tmp_path: P
     with serve(lambda _: Reply.json(chat_completion("slow"), delay_s=6.0)) as srv:
         res, obs = await _collect_one(tmp_path, srv.base_url, endpoint=_endpoint(srv.base_url, backoff=backoff))
     assert res.ok_count == 1, obs[0].error_type
+
+
+def _declined(message: dict[str, Any], finish_reason: str) -> dict[str, Any]:
+    return {
+        "id": "x",
+        "object": "chat.completion",
+        "model": "m",
+        "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+        "usage": {"prompt_tokens": 9, "completion_tokens": 0, "total_tokens": 9},
+    }
+
+
+_REFUSAL = "I can't help with that."
+_DECLINED_CASES = {
+    "refusal-content-null": (_declined({"role": "assistant", "content": None, "refusal": _REFUSAL}, "stop"), "ModelRefusal", _REFUSAL),
+    "refusal-content-missing": (_declined({"role": "assistant", "refusal": _REFUSAL}, "stop"), "ModelRefusal", _REFUSAL),
+    "refusal-content-empty": (_declined({"role": "assistant", "content": "", "refusal": _REFUSAL}, "stop"), "ModelRefusal", _REFUSAL),
+    "filter-with-refusal-text": (
+        _declined({"role": "assistant", "refusal": "Blocked by safety filter."}, "content_filter"),
+        "ContentFiltered",
+        "Blocked by safety filter.",
+    ),
+    "filter-without-text": (_declined({"role": "assistant", "content": None}, "content_filter"), "ContentFiltered", "content_filter"),
+    "filter-with-partial-content": (
+        _declined({"role": "assistant", "content": "Here is the start of"}, "content_filter"),
+        "ContentFiltered",
+        "content_filter",
+    ),
+}
+
+
+@pytest.mark.parametrize("structured", [False, True], ids=["text", "output_schema"])
+@pytest.mark.parametrize("case", sorted(_DECLINED_CASES))
+async def test_refusals_and_content_filter_blocks_are_errors_with_their_own_type(tmp_path: Path, case: str, structured: bool) -> None:
+    """A declined or filtered answer is not data: status=error, a stable error_type, the reason, and the verbatim body."""
+    body, error_type, reason = _DECLINED_CASES[case]
+    schema = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"]} if structured else None
+    with serve(lambda _: Reply.json(body)) as srv:
+        res, obs = await _collect_one(tmp_path, srv.base_url, output_schema=schema)
+    assert (res.ok_count, res.error_count) == (0, 1)
+    assert obs[0].status == "error"
+    assert obs[0].error_type == error_type
+    assert reason in (obs[0].error_message or "")
+    assert obs[0].parsed_output is None
+    assert obs[0].raw_response == body
+    assert obs[0].usage == body["usage"]
+
+
+async def test_a_resume_retries_refused_cells_and_pays_again(tmp_path: Path) -> None:
+    body, _, _ = _DECLINED_CASES["filter-with-refusal-text"]
+    with serve(lambda _: Reply.json(body)) as srv:
+        await _collect_one(tmp_path, srv.base_url)
+        again, _ = await _collect_one(tmp_path, srv.base_url)
+        assert len(srv.requests) == 2
+    assert (again.skipped_backfill, again.error_count) == (0, 1)
