@@ -80,7 +80,7 @@ Existing files are not modified retroactively; backfill is tracked as a separate
 
 ### License FAQ
 
-**If I fork buttermilk and run it as a hosted service, do I have to share my changes?** No. GPL-3.0 triggers copyleft obligations only on _distribution_ of the software, not on network or SaaS use. If you offer a hosted service built on buttermilk, you are not obliged to share your modifications. (This is the key difference between GPL and AGPL; buttermilk chose plain GPL deliberately.) You are obliged to share modifications if you distribute the modified package itself (e.g. on PyPI, in a Docker image you publish, or as a binary).
+**If I fork buttermilk and run it as a hosted service, do I have to share my changes?** No. GPL-3.0 triggers copyleft obligations only on _distribution_ of the software, not on network or SaaS use. If you offer a hosted service built on buttermilk, you are not obliged to share your modifications. (This is the key difference between GPL and AGPL; buttermilk chose plain GPL deliberately.) You are obliged to share modifications if you distribute the modified package itself (e.g. as a package on a public index, in a Docker image you publish, or as a binary).
 
 **Can I depend on buttermilk from a permissive (MIT / Apache-2.0) project?** Depending on buttermilk at runtime does not require relicensing your project. However, redistributing buttermilk as part of a single combined work (e.g. a bundled wheel, a Docker image you publish) does. If in doubt, ask before publishing.
 
@@ -97,21 +97,9 @@ Release flow (maintainers only):
 3. Move `[Unreleased]` notes under a new dated heading in `CHANGELOG.md`.
 4. Tag the release: `git tag v0.0.N -m "..." && git push --tags`.
 5. Run `gh release create v0.0.N --notes-from-file ...` (or via the web UI).
-6. The `publish.yml` workflow fires on `release: published`, builds the wheel + sdist, and publishes to PyPI via **trusted publishing (OIDC)** with no API token required.
+6. The `release-artifacts.yml` workflow fires on `release: published`, builds and validates the wheel + sdist, and attaches them to the GitHub release.
 
-### One-time PyPI trusted-publisher setup
-
-A repository admin must, once:
-
-1. Create the buttermilk project on PyPI (first publish needs an alternate path; see PyPI docs).
-2. Go to **Manage -> Publishing -> Add a new publisher** on PyPI.
-3. Add a GitHub trusted publisher with:
-   - Owner: `qut-dmrc`
-   - Repository: `buttermilk`
-   - Workflow: `publish.yml`
-   - Environment: `pypi` (recommended; restrict to protected releases).
-
-See [PyPI trusted publishers](https://docs.pypi.org/trusted-publishers/) for details.
+Buttermilk is distributed from git, not PyPI: users install the release tag (see the README). Nothing is published to a package index.
 
 ## Reporting issues
 

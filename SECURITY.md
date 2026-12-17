@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Only the most recent release on PyPI receives security fixes. Buttermilk follows semantic versioning via `setuptools_scm`; see `CHANGELOG.md` for the latest version.
+Only the most recent tagged release receives security fixes. Buttermilk follows semantic versioning via `setuptools_scm`; see `CHANGELOG.md` for the latest version.
 
 ## Reporting a Vulnerability
 
@@ -30,7 +30,7 @@ Report security issues privately by either:
 
 In scope:
 
-- The published `buttermilk` package on PyPI.
+- The `buttermilk` package as installed from a tagged git release.
 - The Docker images published from `containers/`.
 - Authentication, credential handling, and data-storage paths.
 - Dependencies used in the default install (we may forward upstream).
@@ -43,4 +43,4 @@ Out of scope:
 
 ## Research-data integrity
 
-Buttermilk is research software used by HASS scholars. Issues that compromise the *integrity* or *traceability* of research outputs (e.g. silent logging failures, dropped traces, broken reproducibility) are treated as security-class issues even when not exploitable in the traditional sense. Please report these the same way.
+Buttermilk is research software used by HASS scholars. Issues that compromise the _integrity_ or _traceability_ of research outputs (e.g. silent logging failures, dropped traces, broken reproducibility) are treated as security-class issues even when not exploitable in the traditional sense. Please report these the same way.

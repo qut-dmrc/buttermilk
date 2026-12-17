@@ -8,7 +8,7 @@ Authoritative architectural decisions, v2.0 technical specifications, and releas
 - [`docs/specs/README.md`](specs/README.md): v2.0 technical specifications:
   - [`v2-architecture.md`](specs/v2-architecture.md): HASS user stories, v2.0 boundaries, generic `httpx` Observable API Wrapper, OpenRouter-default adapter, zero-compat interfaces, and failure-prevention invariants.
   - [`observation-and-manifest-schema.md`](specs/observation-and-manifest-schema.md): `Record`, `RunManifest`, `Observation` (verbatim `raw_response`, `record_hashes[]`), backfill anti-join key, and schema versioning.
-  - [`connectors-and-study-template.md`](specs/connectors-and-study-template.md): `buttermilk.collect(...)`, flat `$schema`-validated `buttermilk.yaml`, `fsspec` JSONL + `[s3]`/`[gcs]` + optional `[dlt]`, serverless runners, `[mcp]` (`2026-07-28`), and `examples/study-starter/`.
+  - [`connectors-and-configuration.md`](specs/connectors-and-configuration.md): `buttermilk.collect(...)`, flat `$schema`-validated `buttermilk.yaml`, `fsspec` JSONL + `[s3]`/`[gcs]` + optional `[dlt]`, serverless runners, `[mcp]` (`2026-07-28`).
 - [`docs/adr/README.md`](adr/README.md): MADR architectural decision records (`0001` through `0006`).
 - [`docs/plans/v2-release-plan.md`](plans/v2-release-plan.md): Zero-backwards-compatibility v2.0 release plan, cut matrix, probes, and phases.
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md): Development workflow (`uv`), test markers, coding conventions, and release process.

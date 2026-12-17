@@ -1,10 +1,24 @@
 # buttermilk
 
-[![Tests](https://github.com/qut-dmrc/buttermilk/actions/workflows/tests.yml/badge.svg)](https://github.com/qut-dmrc/buttermilk/actions/workflows/tests.yml) [![License: GPL v3+](https://img.shields.io/badge/License-GPLv3+-blue.svg)](https://www.gnu.org/licenses/gpl-3.0) [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/) [![PyPI version](https://img.shields.io/pypi/v/buttermilk.svg)](https://pypi.org/project/buttermilk/)
+[![Tests](https://github.com/qut-dmrc/buttermilk/actions/workflows/tests.yml/badge.svg)](https://github.com/qut-dmrc/buttermilk/actions/workflows/tests.yml) [![License: GPL v3+](https://img.shields.io/badge/License-GPLv3+-blue.svg)](https://www.gnu.org/licenses/gpl-3.0) [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 
 **Buttermilk observes; projects evaluate.**
 
-Developed by and for [@QUT-DMRC](https://research.qut.edu.au/dmrc/) researchers, Buttermilk v2.0 is a stateless observation-capture library for humanities and social science (HASS) scholars, paired with a plain self-contained `examples/study-starter/` directory.
+Developed by and for [@QUT-DMRC](https://research.qut.edu.au/dmrc/) researchers, Buttermilk v2.0 is a stateless observation-capture library for humanities and social science (HASS) scholars.
+
+## Install
+
+Buttermilk is installed from git, not PyPI. Once `v2.0.0` is tagged, add it to your project's `pyproject.toml`:
+
+```toml
+[project]
+dependencies = ["buttermilk"]
+
+[tool.uv.sources]
+buttermilk = { git = "https://github.com/qut-dmrc/buttermilk.git", tag = "v2.0.0" }
+```
+
+That tag does not exist yet.
 
 > **Branch & Migration Note**: Buttermilk v2.0 is a zero-backwards-compatibility rewrite governed by [`docs/specs/`](docs/specs/README.md) and [`docs/adr/`](docs/adr/README.md), with the cutover plan in [`docs/plans/v2-release-plan.md`](docs/plans/v2-release-plan.md). Legacy 0.x code is preserved on branch `legacy/0.x`.
 
@@ -37,7 +51,7 @@ Buttermilk v2.0 drops legacy 0.x subsystems and excludes heavy or redundant stac
 ## Documentation
 
 - [`docs/README.md`](docs/README.md): Documentation hub.
-- [`docs/specs/`](docs/specs/README.md): v2.0 architecture, observation/manifest schemas, and connector/starter specifications.
+- [`docs/specs/`](docs/specs/README.md): v2.0 architecture, observation/manifest schemas, and connector/configuration specifications.
 - [`docs/adr/`](docs/adr/README.md): MADR architectural decision records (`0001` through `0006`).
 - [`docs/plans/v2-release-plan.md`](docs/plans/v2-release-plan.md): Zero-backwards-compatibility v2.0 release plan, cut matrix, probes, and phases.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): Development setup (`uv`), testing markers, and licensing rules.

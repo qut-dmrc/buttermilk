@@ -5,7 +5,7 @@
 **Buttermilk observes; projects evaluate.**
 
 - Core `buttermilk` modules wrap external API calls (LLM/omnimodal endpoints, external COTS moderation APIs, and REST/GraphQL data sources) via one generic `httpx` Observable API Wrapper and persist `record_hashes[]`, untouched wire `raw_response` JSON, usage/cost metadata, and errors into schema-versioned observation envelopes and `RunManifest` artifacts.
-- Keep domain corpora, dbt/SQL transformations, validity filtering, IRR statistics, and study-specific scoring inside project repositories (guided by `examples/study-starter/` and institutional Copier snippets), never inside `buttermilk`.
+- Keep domain corpora, dbt/SQL transformations, validity filtering, IRR statistics, and study-specific scoring inside project repositories (dbt and study scaffolding live in the separate academicOps research-pipeline template), never inside `buttermilk`.
 - Strip configured `reference_fields` during input preparation prior to call execution; fail loudly if forbidden reference keys leak into outbound payloads.
 
 ## Code and Schema Conventions
