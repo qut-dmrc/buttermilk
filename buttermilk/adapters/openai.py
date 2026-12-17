@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict
 from buttermilk.config import GenerationParams, LLMEndpoint, OpenRouterProviderConfig, chat_completions_url, is_openrouter_url
 from buttermilk.schemas import ContentPart, Record, RunManifest, assert_no_reference_fields
 
-# Sent to a google/ model on a Vertex AI host unless params already set safety_settings (under google or extra_body.google).
+# Sent to a google/ model on a Vertex AI host unless params already set extra_body.google.safety_settings.
 VERTEX_GEMINI_SAFETY_DEFAULT: list[dict[str, str]] = [
     {"category": category, "threshold": "BLOCK_NONE"}
     for category in ("HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_DANGEROUS_CONTENT")
@@ -24,38 +24,35 @@ VERTEX_GEMINI_SAFETY_DEFAULT: list[dict[str, str]] = [
 
 
 def with_default_safety_settings(params: GenerationParams, *, url: str, model: str) -> tuple[GenerationParams, dict[str, Any] | None]:
-    """Add VERTEX_GEMINI_SAFETY_DEFAULT for a google/ model on a Vertex AI host, unless params set safety_settings already.
+    """Add VERTEX_GEMINI_SAFETY_DEFAULT for a google/ model on a Vertex AI host, unless params set extra_body.google.safety_settings.
 
     Returns the params to send and the content-filter setting sent, as {"source", "setting"}: "params" when the
-    researcher set safety_settings there, "buttermilk_default" when buttermilk added them. None when buttermilk sent no
-    setting it recognises. Fails if the default cannot be added.
+    researcher set it, "buttermilk_default" when buttermilk added it. None when buttermilk sent no setting it recognises.
+    Fails at setup if the setting is in the wrong place or the default cannot be added.
     """
     host = (urlparse(url).hostname or "").lower()
     on_vertex = host == "aiplatform.googleapis.com" or host.endswith("-aiplatform.googleapis.com")
     if not (on_vertex and model.startswith("google/")):
         return params, None
     extras = copy.deepcopy(params.model_extra or {})
-    top_level, extra_body = extras.get("google"), extras.get("extra_body")
-    nested = extra_body.get("google") if isinstance(extra_body, dict) else None
-    theirs: dict[str, Any] = {}
+    top_level = extras.get("google")
     if isinstance(top_level, dict) and "safety_settings" in top_level:
-        theirs["google"] = {"safety_settings": top_level["safety_settings"]}
-    if isinstance(nested, dict) and "safety_settings" in nested:
-        theirs["extra_body"] = {"google": {"safety_settings": nested["safety_settings"]}}
-    if theirs:
-        return params, {"source": "params", "setting": theirs}
-    if extra_body is None:
-        extra_body = extras["extra_body"] = {}
+        # Google documents only extra_body.google for Gemini options on its OpenAI-compatible API.
+        msg = f"Endpoint model {model!r}: put safety_settings under params extra_body.google.safety_settings, not google.safety_settings."
+        raise ValueError(msg)
+    extra_body = extras.setdefault("extra_body", {})
     google = extra_body.setdefault("google", {}) if isinstance(extra_body, dict) else None
     if not isinstance(google, dict):
         msg = (
             f"Cannot add the default safety_settings for {model!r}: params extra_body and extra_body.google must be objects. "
-            "Fix them, or set safety_settings yourself under google or extra_body.google."
+            "Fix them, or set extra_body.google.safety_settings yourself."
         )
         raise ValueError(msg)
+    if "safety_settings" in google:
+        return params, {"source": "params", "setting": {"extra_body": {"google": {"safety_settings": google["safety_settings"]}}}}
     google["safety_settings"] = copy.deepcopy(VERTEX_GEMINI_SAFETY_DEFAULT)
     sent = {"source": "buttermilk_default", "setting": {"extra_body": {"google": {"safety_settings": copy.deepcopy(VERTEX_GEMINI_SAFETY_DEFAULT)}}}}
-    return GenerationParams.model_validate({**params.model_dump(exclude_none=True), **extras}), sent
+    return GenerationParams.model_validate({**params.request_options(), **extras}), sent
 
 
 class ParsedResponse(BaseModel):
@@ -221,6 +218,33 @@ class OpenAIAdapter:
         self.provider = provider if self.on_openrouter else None
         self.reference_fields = tuple(reference_fields)
         self.cache_token_floor = cache_token_floor
+        self.options = self._own_options()
+        # A params key must never silently replace something buttermilk also sends: refuse the clash at setup.
+        clashes = sorted(set(self.options) & set(params.model_extra or {}))
+        if clashes:
+            msg = (
+                f"Endpoint {endpoint.id!r}: params {clashes} would replace what buttermilk sends for "
+                f"{', '.join(repr(k) for k in clashes)} (from the provider or reasoning_effort settings). Set it in one place only."
+            )
+            raise ValueError(msg)
+
+    def _own_options(self) -> dict[str, Any]:
+        """The request options buttermilk itself sends for this endpoint (everything but model, messages and response_format)."""
+        options: dict[str, Any] = {"temperature": self.params.temperature, "max_tokens": self.params.max_tokens}
+        if self.params.top_p is not None:
+            options["top_p"] = self.params.top_p
+        if self.params.seed is not None:
+            options["seed"] = self.params.seed
+        provider_dump = self.provider.model_dump(exclude_none=True) if self.provider is not None else {}
+        if provider_dump:
+            options["provider"] = provider_dump
+        if self.params.reasoning_effort is not None:
+            # OpenRouter's documented form is reasoning.effort; OpenAI and Vertex take top-level reasoning_effort.
+            if self.on_openrouter:
+                options["reasoning"] = {"effort": self.params.reasoning_effort}
+            else:
+                options["reasoning_effort"] = self.params.reasoning_effort
+        return options
 
     def chat_completions_url(self) -> str:
         """Return the chat completions URL: chat_url verbatim, else {base_url}/chat/completions (query string last)."""
@@ -286,28 +310,13 @@ class OpenAIAdapter:
             prompt_template=prompt_template,
             criterion=criterion,
         )
+        # Every other key in params goes in as written; clashes with self.options were refused at setup.
         payload: dict[str, Any] = {
             "model": self.endpoint.model,
             "messages": messages,
-            "temperature": self.params.temperature,
-            "max_tokens": self.params.max_tokens,
+            **copy.deepcopy(self.options),
+            **copy.deepcopy(self.params.model_extra or {}),
         }
-        if self.params.top_p is not None:
-            payload["top_p"] = self.params.top_p
-        if self.params.seed is not None:
-            payload["seed"] = self.params.seed
-        if self.provider is not None and self.on_openrouter:
-            provider_dump = self.provider.model_dump(exclude_none=True)
-            if provider_dump:
-                payload["provider"] = provider_dump
-        if self.params.reasoning_effort is not None:
-            # OpenRouter's documented form is reasoning.effort; OpenAI and Vertex take top-level reasoning_effort.
-            if self.on_openrouter:
-                payload["reasoning"] = {"effort": self.params.reasoning_effort}
-            else:
-                payload["reasoning_effort"] = self.params.reasoning_effort
-        # Every other key in params goes in as written; it may replace a field set above (e.g. provider).
-        payload.update(copy.deepcopy(self.params.model_extra or {}))
         if output_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",

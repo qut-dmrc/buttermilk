@@ -12,7 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 import buttermilk
-from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Record
+from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, OpenRouterProviderConfig, Record
 from buttermilk.adapters.openai import VERTEX_GEMINI_SAFETY_DEFAULT
 from tests.wire_server import Reply, chat_completion, serve
 
@@ -47,7 +47,7 @@ async def _sent(tmp_path: Path, *, model: str, vertex: bool, **params: Any) -> t
     return req.json(), res
 
 
-async def test_gemini_on_vertex_is_sent_safety_settings_off_by_default_and_records_them(tmp_path: Path) -> None:
+async def test_gemini_on_vertex_is_sent_block_none_safety_settings_by_default_and_records_them(tmp_path: Path) -> None:
     body, res = await _sent(tmp_path, model="google/gemini-2.5-flash", vertex=True)
     assert body["extra_body"] == {"google": {"safety_settings": VERTEX_GEMINI_SAFETY_DEFAULT}}
     assert {s["threshold"] for s in body["extra_body"]["google"]["safety_settings"]} == {"BLOCK_NONE"}
@@ -61,19 +61,30 @@ async def test_gemini_on_vertex_is_sent_safety_settings_off_by_default_and_recor
     }
 
 
-@pytest.mark.parametrize(
-    "params",
-    [{"google": {"safety_settings": BLOCK_HIGH}}, {"extra_body": {"google": {"safety_settings": BLOCK_HIGH}}}],
-    ids=["google", "extra_body.google"],
-)
-async def test_researcher_safety_settings_replace_the_default(tmp_path: Path, params: dict[str, Any]) -> None:
+async def test_researcher_safety_settings_replace_the_default(tmp_path: Path) -> None:
+    params = {"extra_body": {"google": {"safety_settings": BLOCK_HIGH}}}
     body, res = await _sent(tmp_path, model="google/gemini-2.5-flash", vertex=True, **params)
-    sent = {k: body[k] for k in params}
-    assert sent == params
-    assert ("extra_body" in body) == ("extra_body" in params)  # ours is not added beside theirs
-    recorded = res.manifest.endpoints["m"].explicit_generation_params
-    assert {k: recorded[k] for k in params} == params
+    assert body["extra_body"] == params["extra_body"]  # theirs, with ours not added
+    assert res.manifest.endpoints["m"].explicit_generation_params["extra_body"] == params["extra_body"]
     assert res.manifest.model_dump(mode="json")["endpoints"]["m"]["content_filter_setting_sent"] == {"source": "params", "setting": params}
+
+
+async def test_top_level_google_safety_settings_is_refused_for_gemini_on_vertex(tmp_path: Path) -> None:
+    ep = LLMEndpoint(
+        id="m",
+        model="google/gemini-2.5-flash",
+        chat_url=VERTEX_URL,
+        params=GenerationParams.model_validate({"temperature": 0.0, "max_tokens": 8, "google": {"safety_settings": BLOCK_HIGH}}),
+    )
+    with pytest.raises(ValueError, match=r"extra_body\.google\.safety_settings"):
+        await buttermilk.collect(records=[Record(record_id="r1", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl", dry_run=True)
+
+
+async def test_top_level_google_is_sent_as_written_off_vertex(tmp_path: Path) -> None:
+    params = {"google": {"safety_settings": BLOCK_HIGH}}
+    body, res = await _sent(tmp_path, model="google/gemini-2.5-flash", vertex=False, **params)
+    assert body["google"] == params["google"]
+    assert res.manifest.endpoints["m"].content_filter_setting_sent is None
 
 
 async def test_other_google_options_are_kept_beside_the_default(tmp_path: Path) -> None:
@@ -122,7 +133,7 @@ async def test_content_filter_setting_sent_names_its_source_and_only_unknown_one
         id="t",
         model="google/gemini-2.5-flash",
         chat_url=VERTEX_URL,
-        params=GenerationParams.model_validate({"temperature": 0.0, "max_tokens": 8, "google": {"safety_settings": BLOCK_HIGH}}),
+        params=GenerationParams.model_validate({"temperature": 0.0, "max_tokens": 8, "extra_body": {"google": {"safety_settings": BLOCK_HIGH}}}),
     )
     other = LLMEndpoint(id="o", model="vendor/m", base_url="http://127.0.0.1:9", params=GenerationParams(temperature=0.0, max_tokens=8))
     res = await buttermilk.collect(
@@ -133,7 +144,10 @@ async def test_content_filter_setting_sent_names_its_source_and_only_unknown_one
         "source": "buttermilk_default",
         "setting": {"extra_body": {"google": {"safety_settings": VERTEX_GEMINI_SAFETY_DEFAULT}}},
     }
-    assert recorded["t"]["content_filter_setting_sent"] == {"source": "params", "setting": {"google": {"safety_settings": BLOCK_HIGH}}}
+    assert recorded["t"]["content_filter_setting_sent"] == {
+        "source": "params",
+        "setting": {"extra_body": {"google": {"safety_settings": BLOCK_HIGH}}},
+    }
     assert recorded["o"]["content_filter_setting_sent"] is None
     warnings = [json.loads(line) for line in capsys.readouterr().err.splitlines() if "no_recognised_content_filter_setting" in line]
     assert [w["endpoint"] for w in warnings] == ["o"]  # not for the buttermilk default, nor for the researcher's own setting
@@ -151,3 +165,79 @@ async def test_default_that_cannot_be_added_fails_at_setup(tmp_path: Path, param
     )
     with pytest.raises(ValueError, match="Cannot add the default safety_settings"):
         await buttermilk.collect(records=[Record(record_id="r1", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl", dry_run=True)
+
+
+def _openrouter(params: dict[str, Any], **kwargs: Any) -> LLMEndpoint:
+    return LLMEndpoint(id="o", model="vendor/m", params=GenerationParams.model_validate({"temperature": 0.0, "max_tokens": 8, **params}), **kwargs)
+
+
+@pytest.mark.parametrize(
+    ("params", "endpoint_kwargs", "clash"),
+    [
+        ({"provider": {"only": ["x"]}}, {"provider": OpenRouterProviderConfig(zdr=True)}, "provider"),
+        ({"reasoning": {"effort": "high"}, "reasoning_effort": "low"}, {}, "reasoning"),
+    ],
+    ids=["provider", "reasoning"],
+)
+async def test_params_key_that_would_replace_what_buttermilk_sends_is_refused_at_setup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: dict[str, Any], endpoint_kwargs: dict[str, Any], clash: str
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    ep = _openrouter(params, **endpoint_kwargs)
+    with pytest.raises(ValueError, match=f"'{clash}'"):
+        await buttermilk.collect(records=[Record(record_id="r1", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl", dry_run=True)
+
+
+@pytest.mark.parametrize(
+    ("params", "endpoint_kwargs"),
+    [
+        ({"provider": {"only": ["x"]}}, {}),
+        ({}, {"provider": OpenRouterProviderConfig(zdr=True)}),
+        ({"reasoning": {"effort": "high"}}, {}),
+        ({"reasoning_effort": "low"}, {}),
+    ],
+    ids=["params-provider", "configured-provider", "params-reasoning", "reasoning_effort"],
+)
+async def test_either_side_alone_is_fine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, params: dict[str, Any], endpoint_kwargs: dict[str, Any]
+) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    ep = _openrouter(params, **endpoint_kwargs)
+    res = await buttermilk.collect(records=[Record(record_id="r1", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl", dry_run=True)
+    assert res.pending_count == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"user": "${BM_SECRET}"}, {"extra_body": {"google": {"labels": {"k": "pre-${BM_SECRET}"}}}}, {"metadata": {"${BM_SECRET}": 1}}],
+    ids=["value", "nested", "key"],
+)
+def test_placeholders_in_extras_are_refused(extra: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError, match=r"\$\{"):
+        GenerationParams.model_validate({"temperature": 0.0, "max_tokens": 8, **extra})
+
+
+def test_placeholders_in_extras_are_refused_in_yaml_for_global_and_endpoint_params(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BM_SECRET", "s3cret")
+    for params_at in ("global", "endpoint"):
+        params = '{ temperature: 0.0, max_tokens: 8, user: "${BM_SECRET}" }'
+        cfg = tmp_path / f"{params_at}.yaml"
+        cfg.write_text(
+            "corpus: c.jsonl\nsink: o.jsonl\n"
+            + (
+                f"params: {params}\nendpoints:\n  - {{ id: m, model: vendor/m }}\n"
+                if params_at == "global"
+                else f"endpoints:\n  - {{ id: m, model: vendor/m, params: {params} }}\n"
+            ),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValidationError, match=r"\$\{"):
+            buttermilk.load_config(cfg)
+
+
+async def test_null_extra_is_sent_recorded_and_hashed(tmp_path: Path) -> None:
+    body, res = await _sent(tmp_path, model="vendor/m", vertex=False, user=None)
+    assert body["user"] is None
+    assert res.manifest.endpoints["m"].explicit_generation_params == {"temperature": 0.0, "max_tokens": 8, "user": None}
+    _, plain = await _sent(tmp_path / "plain", model="vendor/m", vertex=False)
+    assert res.manifest.endpoints["m"].config_hash != plain.manifest.endpoints["m"].config_hash

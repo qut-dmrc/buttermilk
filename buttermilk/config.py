@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import errno
 import gzip
@@ -186,11 +187,21 @@ class GenerationParams(BaseModel):
 
     @model_validator(mode="after")
     def _refuse_reserved_keys(self) -> GenerationParams:
-        reserved = sorted(RESERVED_REQUEST_KEYS & set(self.model_extra or {}))
+        extras = self.model_extra or {}
+        reserved = sorted(RESERVED_REQUEST_KEYS & set(extras))
         if reserved:
             msg = f"params may not set {reserved}: buttermilk sets these itself"
             raise ValueError(msg)
+        if "${" in json.dumps(extras, default=str):
+            # Extras are sent and recorded as written, so a resolved secret would land in the manifest in clear.
+            msg = "params extra keys may not contain '${...}': they are sent and recorded as written. Use headers for secrets."
+            raise ValueError(msg)
         return self
+
+    def request_options(self) -> dict[str, Any]:
+        """Exactly what these params put in the request: the named fields that are set, plus every extra key as written."""
+        named = {name: getattr(self, name) for name in type(self).model_fields if getattr(self, name) is not None}
+        return {**named, **copy.deepcopy(self.model_extra or {})}
 
 
 class BackoffConfig(BaseModel):

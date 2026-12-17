@@ -403,7 +403,7 @@ def _plan_cells(
             chat_url=ep.chat_url,
             model_or_path=ep.model,
             openrouter_provider=effective_provider.model_dump(exclude_none=True) if effective_provider else None,
-            explicit_generation_params=ep_params.model_dump(exclude_none=True),
+            explicit_generation_params=ep_params.request_options(),
             content_filter_setting_sent=ContentFilterSettingSent.model_validate(filter_sent) if filter_sent else None,
             reference_fields=list(settings.reference_fields),
             operational_policy={
@@ -419,8 +419,9 @@ def _plan_cells(
                     # Templates, not resolved values: secrets stay out, and rotating a token keeps the identity.
                     "base_url": None if ep.chat_url is not None else ep.base_url,
                     **({"chat_url": ep.chat_url} if ep.chat_url is not None else {}),
-                    # exclude_none: a newly added optional parameter that is unset does not change existing hashes.
-                    "params": ep_params.model_dump(exclude_none=True),
+                    # Unset named fields are left out, so a newly added optional parameter does not change existing hashes;
+                    # extra keys are included exactly as sent, nulls too.
+                    "params": ep_params.request_options(),
                     "provider": effective_provider.model_dump() if effective_provider else None,
                     "reference_fields": settings.reference_fields,
                     "headers": ep.headers,
