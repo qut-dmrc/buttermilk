@@ -651,6 +651,12 @@ async def collect(
         endpoints=endpoints,
         has_records=records is not None,
     )
+    if settings.mcp_servers:
+        msg = (
+            f"mcp_servers {sorted(settings.mcp_servers)} are validated but not used by collect(): buttermilk v2.0 has no MCP "
+            "integration in the collection loop. Use the [mcp] client in your corpus-preparation step and remove mcp_servers here."
+        )
+        raise NotImplementedError(msg)
     loaded_records = _load_active_records(
         settings,
         records=records,

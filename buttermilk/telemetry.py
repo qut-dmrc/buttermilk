@@ -61,9 +61,14 @@ def configure_otel_if_enabled() -> bool:
         msg = "OTEL_EXPORTER_OTLP_ENDPOINT is set, but optional [otel] dependencies are not installed"
         raise RuntimeError(msg) from exc
 
+    if _STATE.get("otel_configured"):
+        return True
+    # Let the exporter read OTEL_EXPORTER_OTLP_[TRACES_]ENDPOINT itself: it appends the standard
+    # /v1/traces path to the base endpoint, whereas endpoint=... is used verbatim (and would POST to "/").
     provider = sdk_trace_mod.TracerProvider()
-    provider.add_span_processor(sdk_export_mod.BatchSpanProcessor(otlp_mod.OTLPSpanExporter(endpoint=endpoint)))
+    provider.add_span_processor(sdk_export_mod.BatchSpanProcessor(otlp_mod.OTLPSpanExporter()))
     trace.set_tracer_provider(provider)
+    _STATE["otel_configured"] = True
     return True
 
 
