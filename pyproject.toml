@@ -68,6 +68,13 @@ dev = [
   "types-jsonschema>=4.20.0",
 ]
 
+# Local stand-ins used only by the `extras` test marker; install one group alongside its extra.
+test-s3 = ["moto[server]>=5.0.0"]
+test-gcs = []
+test-otel = []
+test-dlt = ["dlt[duckdb]>=1.0.0"]
+test-mcp = []
+
 [project.scripts]
 buttermilk = "buttermilk.cli:app"
 

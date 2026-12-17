@@ -41,7 +41,9 @@ def test_wheel_installs_and_runs_in_clean_venv_without_extras(tmp_path: Path) ->
     cli = subprocess.run([str(venv / "bin" / "buttermilk"), "schema"], capture_output=True, text=True, check=True)
     assert json.loads(cli.stdout)["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
-        out = subprocess.run([str(py), "-c", _SMOKE, srv.base_url, str(tmp_path / "obs.jsonl")], capture_output=True, text=True, check=True, cwd=tmp_path)
+        out = subprocess.run(
+            [str(py), "-c", _SMOKE, srv.base_url, str(tmp_path / "obs.jsonl")], capture_output=True, text=True, check=True, cwd=tmp_path
+        )
     result = json.loads(out.stdout.strip().splitlines()[-1])
     assert result["ok"] == 1
     assert not list((venv / "lib").glob("python*/site-packages/tests"))

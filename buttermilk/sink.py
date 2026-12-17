@@ -61,10 +61,20 @@ class ObservationSink:
 
     def _storage_options(self) -> dict[str, Any]:
         opts: dict[str, Any] = dict(self.config.storage_options)
-        if self.config.endpoint_url and self.config.uri.startswith("s3://"):
-            client_kwargs = dict(opts.get("client_kwargs", {}))  # type: ignore[arg-type]
-            client_kwargs.setdefault("endpoint_url", self.config.endpoint_url)
+        endpoint_url = self.config.endpoint_url
+        if not endpoint_url:
+            return opts
+        protocol = self.config.uri.split("://", 1)[0].lower() if "://" in self.config.uri else "file"
+        if protocol in {"s3", "s3a"}:
+            client_kwargs = dict(opts.get("client_kwargs", {}))
+            client_kwargs.setdefault("endpoint_url", endpoint_url)
             opts["client_kwargs"] = client_kwargs
+        elif protocol in {"gs", "gcs"}:
+            opts.setdefault("endpoint_url", endpoint_url)
+        else:
+            # Silently ignoring endpoint_url would send data to the provider's default host instead.
+            msg = f"SinkConfig.endpoint_url is supported for s3:// and gs:// sinks only, not {protocol}:// ({self.config.uri!r})"
+            raise ValueError(msg)
         return opts
 
     def _fs_and_layout(self) -> tuple[Any, str, str | None, str]:
