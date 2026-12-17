@@ -235,7 +235,7 @@ def _merge_active_settings(
     # Resolve ${VAR} everywhere except the secret-bearing fields, which stay as templates: base_url, api_key and
     # headers are resolved only in memory when the request is built, and the manifest and config_hash record the
     # templates, so a token never reaches an output and rotating it does not look like a config change.
-    secret_fields = ("base_url", "api_key", "headers")
+    secret_fields = ("base_url", "chat_url", "api_key", "headers")
     resolved_llm_eps = [
         LLMEndpoint.model_validate(
             {
@@ -335,8 +335,12 @@ def _plan_cells(
         ep_params = ep.params or settings.params
         assert ep_params is not None
         resolved_base_url = str(resolve_env_placeholders(ep.base_url))
-        require_usable_base_url(resolved_base_url, template=ep.base_url, endpoint_id=ep.id)
-        on_openrouter = is_openrouter_url(resolved_base_url)
+        resolved_chat_url = str(resolve_env_placeholders(ep.chat_url)) if ep.chat_url is not None else None
+        if resolved_chat_url is not None:
+            require_usable_base_url(resolved_chat_url, template=ep.target_url_template, endpoint_id=ep.id, field="chat_url")
+        else:
+            require_usable_base_url(resolved_base_url, template=ep.base_url, endpoint_id=ep.id)
+        on_openrouter = is_openrouter_url(resolved_chat_url or resolved_base_url)
         effective_provider = (ep.provider if ep.provider is not None else settings.provider) if on_openrouter else None
 
         api_key = resolve_endpoint_api_key(ep)
@@ -344,7 +348,7 @@ def _plan_cells(
         ep_repeats = ep.repeats if ep.repeats is not None else settings.repeats
         ep_concurrency = ep.concurrency if ep.concurrency is not None else settings.concurrency
         adapter = OpenAIAdapter(
-            ep.model_copy(update={"base_url": resolved_base_url}),
+            ep.model_copy(update={"base_url": resolved_base_url, "chat_url": resolved_chat_url}),
             params=ep_params,
             provider=effective_provider,
             reference_fields=settings.reference_fields,
@@ -353,7 +357,7 @@ def _plan_cells(
             endpoint_id=ep.id,
             endpoint_kind="llm",
             model_alias=ep.id,
-            base_url=ep.base_url,
+            base_url=ep.target_url_template,
             provider_model_id=ep.model,
             headers=ep.headers,
             reference_fields=settings.reference_fields,
@@ -368,7 +372,8 @@ def _plan_cells(
         manifest_endpoints[ep.id] = ResolvedEndpoint(
             endpoint_kind="llm",
             adapter="openai_compatible",
-            base_url=ep.base_url,
+            base_url=None if ep.chat_url is not None else ep.base_url,
+            chat_url=ep.chat_url,
             model_or_path=ep.model,
             openrouter_provider=effective_provider.model_dump(exclude_none=True) if effective_provider else None,
             explicit_generation_params=ep_params.model_dump(exclude_none=True),
@@ -383,8 +388,11 @@ def _plan_cells(
                 {
                     "id": ep.id,
                     "model": ep.model,
-                    "base_url": ep.base_url,
-                    "params": ep_params.model_dump(),
+                    # Templates, not resolved values: secrets stay out, and rotating a token keeps the identity.
+                    "base_url": None if ep.chat_url is not None else ep.base_url,
+                    **({"chat_url": ep.chat_url} if ep.chat_url is not None else {}),
+                    # exclude_none: a newly added optional parameter that is unset does not change existing hashes.
+                    "params": ep_params.model_dump(exclude_none=True),
                     "provider": effective_provider.model_dump() if effective_provider else None,
                     "reference_fields": settings.reference_fields,
                     "headers": ep.headers,

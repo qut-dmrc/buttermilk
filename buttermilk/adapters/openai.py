@@ -122,14 +122,17 @@ class OpenAIAdapter:
     ) -> None:
         self.endpoint = endpoint
         self.base_url = endpoint.base_url.rstrip("/")
+        # The URL requests actually go to decides whether OpenRouter-only fields apply.
+        self.target_url = endpoint.chat_url if endpoint.chat_url is not None else chat_completions_url(self.base_url)
+        self.on_openrouter = is_openrouter_url(self.target_url)
         self.params = params
-        self.provider = provider if is_openrouter_url(self.base_url) else None
+        self.provider = provider if self.on_openrouter else None
         self.reference_fields = tuple(reference_fields)
         self.cache_token_floor = cache_token_floor
 
     def chat_completions_url(self) -> str:
-        """Return target OpenAI-compatible chat completions endpoint URL (any base_url query string stays last)."""
-        return chat_completions_url(self.base_url)
+        """Return the chat completions URL: chat_url verbatim, else {base_url}/chat/completions (query string last)."""
+        return self.target_url
 
     def supports_anthropic_cache_control(self, system_block: str) -> bool:
         """Gate Anthropic cache_control breakpoints by model/route capability and token floor."""
@@ -137,7 +140,7 @@ class OpenAIAdapter:
             return False
         model_lower = self.endpoint.model.lower()
         is_anthropic_model = "anthropic/" in model_lower or "claude" in model_lower
-        supports_route = is_openrouter_url(self.base_url) or "anthropic.com" in self.base_url.lower()
+        supports_route = self.on_openrouter or "anthropic.com" in self.target_url.lower()
         approx_tokens = len(system_block) // 4
         return is_anthropic_model and supports_route and approx_tokens >= self.cache_token_floor
 
@@ -201,10 +204,16 @@ class OpenAIAdapter:
             payload["top_p"] = self.params.top_p
         if self.params.seed is not None:
             payload["seed"] = self.params.seed
-        if self.provider is not None and is_openrouter_url(self.base_url):
+        if self.provider is not None and self.on_openrouter:
             provider_dump = self.provider.model_dump(exclude_none=True)
             if provider_dump:
                 payload["provider"] = provider_dump
+        if self.params.reasoning_effort is not None:
+            # OpenRouter's documented form is reasoning.effort; OpenAI and Vertex take top-level reasoning_effort.
+            if self.on_openrouter:
+                payload["reasoning"] = {"effort": self.params.reasoning_effort}
+            else:
+                payload["reasoning_effort"] = self.params.reasoning_effort
         if output_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",

@@ -271,6 +271,7 @@ class ResolvedEndpoint(BaseModel):
     endpoint_kind: Literal["llm", "cots", "rest"]
     adapter: str = Field(min_length=1)
     base_url: str | None = None
+    chat_url: str | None = None
     model_or_path: str = Field(min_length=1)
     openrouter_provider: dict[str, Any] | None = None
     explicit_generation_params: dict[str, Any] | None = None

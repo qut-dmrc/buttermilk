@@ -19,7 +19,7 @@ from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import fsspec
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from buttermilk.schemas import Record, find_reference_field_paths, strip_reference_fields
 
@@ -138,8 +138,8 @@ def normalize_base_url(base_url: str) -> str:
     return urlunsplit(parts._replace(path=parts.path.rstrip("/")))
 
 
-def require_usable_base_url(resolved: str, *, template: str, endpoint_id: str) -> None:
-    """Check the resolved base_url at setup, naming only the unresolved template in the error."""
+def require_usable_base_url(resolved: str, *, template: str, endpoint_id: str, field: str = "base_url") -> None:
+    """Check a resolved base_url or chat_url at setup, naming only the unresolved template in the error."""
     parts = urlsplit(resolved)
     problems = []
     if parts.scheme not in {"http", "https"}:
@@ -149,7 +149,7 @@ def require_usable_base_url(resolved: str, *, template: str, endpoint_id: str) -
     if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in resolved):
         problems.append("contains whitespace or control characters")
     if problems:
-        msg = f"Endpoint {endpoint_id!r} base_url {template!r} is not usable once resolved: {'; '.join(problems)}"
+        msg = f"Endpoint {endpoint_id!r} {field} {template!r} is not usable once resolved: {'; '.join(problems)}"
         raise ValueError(msg)
 
 
@@ -168,6 +168,9 @@ class GenerationParams(BaseModel):
     max_tokens: int = Field(ge=1)
     top_p: float | None = Field(default=None, gt=0.0, le=1.0)
     seed: int | None = None
+    # No default: unset means the request carries no effort field and the model's own default applies.
+    # Sent as top-level reasoning_effort (OpenAI, Vertex) or as reasoning.effort on OpenRouter.
+    reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
 
 class BackoffConfig(BaseModel):
@@ -226,6 +229,9 @@ class LLMEndpoint(BaseModel):
     kind: Literal["llm"] = "llm"
     model: str = Field(min_length=1)
     base_url: str = OPENROUTER_BASE_URL
+    # Full chat-completions URL for servers that speak OpenAI chat JSON at a non-standard path (e.g. a Vertex
+    # rawPredict URL). Used verbatim instead of {base_url}/chat/completions; mutually exclusive with base_url.
+    chat_url: str | None = None
     api_key: str | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     params: GenerationParams | None = None
@@ -240,14 +246,32 @@ class LLMEndpoint(BaseModel):
 
     @model_validator(mode="after")
     def _validate_openrouter_provider_and_env(self) -> LLMEndpoint:
-        if self.provider is not None and not is_openrouter_url(self.base_url):
-            msg = f"Endpoint {self.id!r} sets OpenRouter 'provider' on non-OpenRouter base_url {self.base_url!r}"
+        if self.chat_url is not None:
+            # base_url always has a value (the OpenRouter default), so "set" means "not the default".
+            if self.base_url != OPENROUTER_BASE_URL:
+                msg = f"Endpoint {self.id!r}: chat_url and base_url are mutually exclusive; set one"
+                raise ValueError(msg)
+            if "#" in self.chat_url:
+                msg = f"Endpoint {self.id!r} chat_url {self.chat_url!r} must not contain a '#fragment'"
+                raise ValueError(msg)
+        if self.provider is not None and not is_openrouter_url(self.target_url_template):
+            msg = f"Endpoint {self.id!r} sets OpenRouter 'provider' on non-OpenRouter URL {self.target_url_template!r}"
             raise ValueError(msg)
         validate_env_syntax(self.base_url)
+        validate_env_syntax(self.chat_url)
         validate_env_syntax(self.api_key)
         validate_env_syntax(self.headers)
-        self.base_url = normalize_base_url(self.base_url)
         return self
+
+    @field_validator("base_url")
+    @classmethod
+    def _normalize_base_url(cls, value: str) -> str:
+        return normalize_base_url(value)
+
+    @property
+    def target_url_template(self) -> str:
+        """The configured URL requests go to: chat_url if set, else base_url (unresolved ${VAR} templates)."""
+        return self.chat_url if self.chat_url is not None else self.base_url
 
 
 class MCPServerConfig(BaseModel):
@@ -336,7 +360,7 @@ def resolve_endpoint_api_key(endpoint: LLMEndpoint, *, env: Mapping[str, str] | 
     if "authorization" in header_keys:
         return None
 
-    if is_openrouter_url(endpoint.base_url):
+    if is_openrouter_url(str(resolve_env_placeholders(endpoint.target_url_template, env=environ))):
         token = environ.get("OPENROUTER_API_KEY", "")
         if not token:
             msg = f"OpenRouter endpoint {endpoint.id!r} requires OPENROUTER_API_KEY in environment"

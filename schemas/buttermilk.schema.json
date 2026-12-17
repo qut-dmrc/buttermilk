@@ -113,6 +113,27 @@
           ],
           "default": null,
           "title": "Seed"
+        },
+        "reasoning_effort": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Effort"
         }
       },
       "required": [
@@ -146,6 +167,18 @@
           "default": "https://openrouter.ai/api/v1",
           "title": "Base Url",
           "type": "string"
+        },
+        "chat_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chat Url"
         },
         "api_key": {
           "anyOf": [
