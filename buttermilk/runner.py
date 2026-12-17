@@ -9,7 +9,7 @@ import platform
 import subprocess
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -65,6 +65,9 @@ from buttermilk.wrapper import ObservableWrapper, build_http_client
 # Flush completed observations to a new immutable part file at least this often, bounding loss on a hard kill.
 FLUSH_MAX_OBSERVATIONS = 500
 FLUSH_MAX_AGE_S = 2.0
+# How long sink writes may keep failing before the run stops loudly. Shorter outages are ridden out: rows stay in
+# memory and each failed batch is retried under its own part name (s3fs and gcsfs also retry each request themselves).
+SINK_OUTAGE_LIMIT_S = 15 * 60.0
 
 
 class CollectResult(BaseModel):
@@ -544,16 +547,29 @@ class _StreamingObservationWriter:
     A batch is written when it reaches ``max_buffer`` observations, and ``run_age_ticker`` writes any observation that
     has waited ``max_age_s``, so a slow tail of in-flight calls cannot hold finished rows in memory.
 
-    Each batch gets the next part number for this run and keeps it until written, so a retried write (the final flush
-    after a failure) goes to the same part name: a write that landed but reported failure is not written twice.
+    Each batch gets the next part number for this run and keeps it until written, so a retried write goes to the same
+    part name: a write that landed but reported failure is not written twice. A failed write is logged and retried
+    every ``max_age_s`` until writes have been failing for ``SINK_OUTAGE_LIMIT_S``, then raised. While writes are
+    failing, ``add`` holds back once ``max_buffer`` rows are waiting, which pauses new calls instead of piling up rows.
     """
 
-    def __init__(self, sink: ObservationSink, *, run_id: str, shard_index: int, max_buffer: int, max_age_s: float) -> None:
+    def __init__(
+        self,
+        sink: ObservationSink,
+        *,
+        run_id: str,
+        shard_index: int,
+        max_buffer: int,
+        max_age_s: float,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._sink = sink
         self._run_id = run_id
         self._shard_index = shard_index
         self._max_buffer = max_buffer
         self._max_age_s = max_age_s
+        self._clock = clock
+        self._failing_since: float | None = None
         self._buffer: list[Observation] = []
         self._unwritten: list[tuple[int, list[Observation]]] = []  # numbered batches not yet written
         self._next_part = 0
@@ -570,14 +586,24 @@ class _StreamingObservationWriter:
         self.cost_unknown = 0
 
     async def add(self, obs: Observation) -> None:
-        if not self._buffer:
-            self._oldest = time.monotonic()
+        if not self._buffer and not self._unwritten:
+            self._oldest = self._clock()
         self._buffer.append(obs)
-        if len(self._buffer) >= self._max_buffer:
+        if len(self._buffer) >= self._max_buffer and self._failing_since is None:
             await self.flush()
+        # Storage is down: hold this worker (so it starts no new call) until the age ticker's retries get through.
+        while self._failing_since is not None and len(self._buffer) + sum(len(b) for _, b in self._unwritten) >= self._max_buffer:
+            await anyio.sleep(self._max_age_s)
 
     def _due(self) -> bool:
-        return bool(self._buffer) and self._oldest is not None and time.monotonic() - self._oldest >= self._max_age_s
+        return bool(self._buffer or self._unwritten) and self._oldest is not None and self._clock() - self._oldest >= self._max_age_s
+
+    async def drain(self) -> None:
+        """Write everything, retrying through a storage outage until it is written or the outage limit raises."""
+        await self.flush()
+        while self._buffer or self._unwritten:
+            await anyio.sleep(self._max_age_s)
+            await self.flush()
 
     async def run_age_ticker(self) -> None:
         """Flush on age until cancelled; runs alongside the cells."""
@@ -587,7 +613,7 @@ class _StreamingObservationWriter:
             if self._due():
                 await self.flush()
 
-    async def flush(self) -> None:
+    async def flush(self, *, final: bool = False) -> None:
         async with self._lock:
             if self._buffer:
                 self._unwritten.append((self._next_part, self._buffer))
@@ -595,11 +621,30 @@ class _StreamingObservationWriter:
                 self._buffer, self._oldest = [], None
             while self._unwritten:
                 part, batch = self._unwritten[0]
-                # A started write always completes, so a cancelled run never loses or double-writes a batch. On failure
-                # the batch stays in _unwritten so the final flush retries it to the same part; the error still
-                # propagates and stops the run.
-                with anyio.CancelScope(shield=True):
-                    uri = await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index, part_index=part)
+                try:
+                    # A started write always completes, so a cancelled run never loses or double-writes a batch.
+                    with anyio.CancelScope(shield=True):
+                        uri = await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index, part_index=part)
+                except Exception as exc:
+                    # The batch stays in _unwritten, so the next attempt writes it to the same part.
+                    now = self._clock()
+                    self._failing_since = now if self._failing_since is None else self._failing_since
+                    self._oldest = now
+                    failing_for = now - self._failing_since
+                    unsaved = len(self._buffer) + sum(len(b) for _, b in self._unwritten)
+                    stop = final or failing_for >= SINK_OUTAGE_LIMIT_S
+                    logger = get_logger(run_id=self._run_id)
+                    (logger.error if stop else logger.warning)(
+                        "sink_write_failed" if stop else "sink_write_failed_retrying",
+                        error=repr(exc),
+                        unsaved_observations=unsaved,
+                        failing_for_s=round(failing_for, 1),
+                        limit_s=SINK_OUTAGE_LIMIT_S,
+                    )
+                    if stop:
+                        raise
+                    return
+                self._failing_since = None
                 self._unwritten.pop(0)
                 self.uris.append(uri)
                 self.written += len(batch)
@@ -616,7 +661,7 @@ class _StreamingObservationWriter:
 
 
 def _done_keys_under_current_config(
-    prior: list[Observation],
+    prior: Iterable[Observation],
     planned: list[_PlannedCell],
     current: dict[str, ResolvedEndpoint],
     sink: ObservationSink,
@@ -629,16 +674,20 @@ def _done_keys_under_current_config(
     nothing at all under the current one, the researcher has changed the endpoint under the same id: refuse rather
     than guess. One ``backfill=False`` run starts the new config; after that, resume works normally and counts only
     rows made under it.
+
+    ``prior`` is consumed one row at a time and only planned keys are kept, so a resume over a long run's sink does not
+    hold its rows in memory.
     """
-    relevant = [obs for obs in prior if obs.endpoint_id in current]
-    if not relevant:
-        return set()
-    manifests = sink.read_manifests_sync()
+    manifests: dict[str, RunManifest] | None = None
     planned_keys = {cell.backfill_key for cell in planned}
     done: set[ObservationKey] = set()
     started: set[str] = set()
     stale: dict[str, set[str]] = {}
-    for obs in relevant:
+    for obs in prior:
+        if obs.endpoint_id not in current:
+            continue
+        if manifests is None:
+            manifests = sink.read_manifests_sync()
         prior_manifest = manifests.get(obs.manifest_id)
         if prior_manifest is None:
             msg = f"Cannot verify backfill: observations for endpoint {obs.endpoint_id!r} reference manifest {obs.manifest_id!r}, which is missing from {sink.uri}"
@@ -646,9 +695,9 @@ def _done_keys_under_current_config(
         prior_ep = prior_manifest.endpoints.get(obs.endpoint_id)
         if prior_ep is not None and prior_ep.config_hash == current[obs.endpoint_id].config_hash:
             started.add(obs.endpoint_id)
-            if obs.is_done:
+            if obs.is_done and obs.backfill_key in planned_keys:
                 done.add(obs.backfill_key)
-        elif obs.backfill_key in planned_keys:
+        elif obs.is_done and obs.backfill_key in planned_keys:  # an old config's failed calls block nothing
             stale.setdefault(obs.endpoint_id, set()).add(prior_manifest.run_id)
     for endpoint_id in sorted(set(stale) - started):
         msg = (
@@ -681,7 +730,6 @@ async def _execute_cells(
 
         wrapper = todo[idx].wrapper
         conc = wrapper.concurrency if wrapper.concurrency is not None else default_concurrency
-        limiter = anyio.Semaphore(conc)
         client = build_http_client(
             headers=wrapper.resolve_runtime_headers(),
             policy=wrapper.backoff or BackoffConfig(),
@@ -690,9 +738,9 @@ async def _execute_cells(
         )
 
         async with client:
-
-            async def _run_one(cell: _PlannedCell, sem: anyio.Semaphore = limiter, http: httpx.AsyncClient = client) -> None:
-                async with sem:
+            # `conc` workers take cells in plan order from one shared iterator, so memory does not grow with the plan.
+            async def _worker(cells: Iterator[_PlannedCell], http: httpx.AsyncClient = client) -> None:
+                for cell in cells:
                     obs = await cell.wrapper.call(
                         cell.record,
                         manifest,
@@ -705,11 +753,12 @@ async def _execute_cells(
                         request_hash=cell.request_hash,
                         repeat_idx=cell.repeat_idx,
                     )
-                await on_observation(obs)
+                    await on_observation(obs)
 
+            shared = iter(todo[idx:end])
             async with anyio.create_task_group() as tg:
-                for pos in range(idx, end):
-                    tg.start_soon(_run_one, todo[pos])
+                for _ in range(min(conc, end - idx)):
+                    tg.start_soon(_worker, shared)
 
         idx = end
 
@@ -780,8 +829,9 @@ async def collect(
     sink_obj = ObservationSink(settings.sink)
     existing: set[ObservationKey] = set()
     if backfill:
-        prior = await sink_obj.read_observations()
-        existing = _done_keys_under_current_config(prior, planned, manifest_endpoints, sink_obj)
+        existing = await anyio.to_thread.run_sync(
+            lambda: _done_keys_under_current_config(sink_obj.iter_observations_sync(), planned, manifest_endpoints, sink_obj)
+        )
     todo = [cell for cell in planned if cell.backfill_key not in existing]
     skipped = len(planned) - len(todo)
 
@@ -850,11 +900,12 @@ async def collect(
                 transport=transport,
                 on_observation=writer.add,
             )
+            await writer.drain()
             flush_tg.cancel_scope.cancel()
     finally:
         # Persist everything that completed even when the run is cancelled (Ctrl-C, SIGTERM) or a cell raised.
         with anyio.CancelScope(shield=True):
-            await writer.flush()
+            await writer.flush(final=True)
 
     if smoke is not None:
         await _verify_smoke_persistence(sink_obj, manifest, expected=writer.written)

@@ -8,7 +8,7 @@ import json
 import posixpath
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -161,14 +161,15 @@ class ObservationSink:
             ]
         # A stem sink "study.jsonl" must not pick up a sibling sink's parts such as "study.v2.<run>.part-...".
         own_part = re.compile(rf"^{re.escape(stem)}(\.[^./]+\.part-\d{{4}}-[0-9a-f]{{8}})?\.jsonl(\.gz)?$") if stem is not None else None
-        found: list[str] = []
+        found: set[str] = set()
         for pattern in patterns:
-            for path in fs.glob(pattern):
+            # detail=True carries each match's type from the listing, so no extra request per part.
+            for path, info in fs.glob(pattern, detail=True).items():
                 name = posixpath.basename(path)
                 if name.startswith(_TMP_MARKER) or (own_part is not None and not own_part.match(name)):
                     continue
-                if path not in found and fs.isfile(path):
-                    found.append(path)
+                if info["type"] == "file":
+                    found.add(path)
         return sorted(found)
 
     def read_observations_sync(
@@ -178,11 +179,18 @@ class ObservationSink:
         run_id: str | None = None,
     ) -> list[Observation]:
         """Synchronously read and SemVer-validate all matching observations from the sink."""
+        return list(self.iter_observations_sync(status=status, run_id=run_id))
+
+    def iter_observations_sync(
+        self,
+        *,
+        status: Literal["ok", "error"] | None = None,
+        run_id: str | None = None,
+    ) -> Iterator[Observation]:
+        """Like ``read_observations_sync``, but yield rows one at a time so a caller need not hold them all."""
         fs, base_dir, stem, _ = self._fs_and_layout()
         if not fs.exists(base_dir):
-            return []
-
-        results: list[Observation] = []
+            return
         for path in self._candidate_part_paths(fs, base_dir, stem):
             with fs.open(path, "rb") as fh:
                 raw_bytes = fh.read()
@@ -195,13 +203,12 @@ class ObservationSink:
                     continue
                 if run_id is not None and obs.run_id != run_id:
                     continue
-                results.append(obs)
-        return results
+                yield obs
 
     def existing_keys_sync(self, query: BackfillKeyFilter | None = None) -> set[ObservationKey]:
         """Return NULL-safe backfill keys for existing done observations (Observation.is_done)."""
         keys: set[ObservationKey] = set()
-        for obs in self.read_observations_sync():
+        for obs in self.iter_observations_sync():
             if not obs.is_done:
                 continue
             if query is not None:

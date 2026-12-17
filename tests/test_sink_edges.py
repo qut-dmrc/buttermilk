@@ -78,8 +78,9 @@ async def test_failed_sink_write_keeps_the_batch_for_the_next_flush(tmp_path: Pa
     await writer.add(_obs("b", "run1"))
     sink_dir.chmod(0o555)
     try:
+        await writer.flush()  # a brief failure is kept and retried later, not raised
         with pytest.raises(PermissionError):
-            await writer.flush()
+            await writer.flush(final=True)  # the last flush of an interrupted run cannot wait
     finally:
         sink_dir.chmod(0o755)
     await writer.flush()
@@ -100,9 +101,11 @@ def test_cli_names_the_sink_error_instead_of_an_exception_group(tmp_path: Path) 
             encoding="utf-8",
         )
         out.chmod(0o555)  # manifests/ stays writable; observation parts cannot be created
+        # The real CLI, with no outage window, so the run gives up at the first failed write instead of after 15 min.
+        cli = "import sys, buttermilk.runner, buttermilk.cli; buttermilk.runner.SINK_OUTAGE_LIMIT_S = 0; sys.argv[0] = 'buttermilk'; buttermilk.cli.app()"
         try:
             proc = subprocess.run(
-                [str(Path(sys.executable).parent / "buttermilk"), "collect", "--config", str(cfg)],
+                [sys.executable, "-c", cli, "collect", "--config", str(cfg)],
                 capture_output=True,
                 text=True,
                 timeout=120,
