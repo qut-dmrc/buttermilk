@@ -121,6 +121,11 @@ module = ["fsspec", "fsspec.*"]
 ignore_missing_imports = true
 follow_untyped_imports = true
 
+[[tool.mypy.overrides]]
+# The [google] extra is optional, so the lint job checks without it installed.
+module = ["google", "google.*"]
+ignore_missing_imports = true
+
 [tool.uv]
 default-groups = []
 
