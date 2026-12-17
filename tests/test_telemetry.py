@@ -16,7 +16,7 @@ def test_structlog_emits_json_and_otel_span_works(capsys: pytest.CaptureFixture[
 
     logger = get_logger(run_id="run_1", endpoint="flagship")
     logger.info("observation_completed", record_id="r1", record_hashes=["abc123"])
-    out = capsys.readouterr().out.strip().splitlines()[-1]
+    out = capsys.readouterr().err.strip().splitlines()[-1]
     parsed = json.loads(out)
     assert parsed["event"] == "observation_completed"
     assert parsed["run_id"] == "run_1"

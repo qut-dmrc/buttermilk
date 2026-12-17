@@ -12,7 +12,7 @@ import jinja2
 import jsonschema
 from pydantic import BaseModel, ConfigDict
 
-from buttermilk.config import GenerationParams, LLMEndpoint, OpenRouterProviderConfig, is_openrouter_url
+from buttermilk.config import GenerationParams, LLMEndpoint, OpenRouterProviderConfig, chat_completions_url, is_openrouter_url
 from buttermilk.schemas import ContentPart, Record, RunManifest, assert_no_reference_fields
 
 
@@ -63,16 +63,42 @@ def _part_to_openai_block(part: ContentPart) -> dict[str, Any]:
     return {"type": "text", "text": f"[chunk {part.start_offset}:{part.end_offset}] {part.text or ''}".strip()}
 
 
-def _extract_assistant_text(raw_response: dict[str, Any]) -> str:
+class ProviderError(Exception):
+    """An OpenAI-compatible server reported an error inside an HTTP 2xx response body."""
+
+
+def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
+    """Return choices[0].message, raising if the 2xx body is an error envelope or not a chat completion."""
+    top_error = raw_response.get("error")
+    if top_error:
+        detail = top_error.get("message", top_error) if isinstance(top_error, dict) else top_error
+        msg = f"Provider returned an error with a 2xx status: {detail}"
+        raise ProviderError(msg)
     choices = raw_response.get("choices")
     if not isinstance(choices, list) or not choices:
         msg = "Response JSON is missing non-empty 'choices'"
-        raise ValueError(msg)
+        raise ProviderError(msg)
     first = choices[0]
-    if not isinstance(first, dict) or not isinstance(first.get("message"), dict):
-        msg = "Response JSON choices[0] is missing 'message'"
-        raise ValueError(msg)
-    content = first["message"].get("content")
+    if not isinstance(first, dict):
+        msg = "Response JSON choices[0] is not an object"
+        raise ProviderError(msg)
+    choice_error = first.get("error")
+    if choice_error:
+        detail = choice_error.get("message", choice_error) if isinstance(choice_error, dict) else choice_error
+        msg = f"Provider returned an error in choices[0] with a 2xx status: {detail}"
+        raise ProviderError(msg)
+    message = first.get("message")
+    if isinstance(message, dict):
+        return message
+    if message is None and first.get("finish_reason"):
+        # e.g. a reasoning model that spent max_tokens before emitting any message: a real, empty completion.
+        return {}
+    msg = "Response JSON choices[0] has neither a 'message' object nor a finish_reason"
+    raise ProviderError(msg)
+
+
+def _extract_assistant_text(raw_response: dict[str, Any]) -> str:
+    content = _first_choice_message(raw_response).get("content")
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -96,14 +122,17 @@ class OpenAIAdapter:
     ) -> None:
         self.endpoint = endpoint
         self.base_url = endpoint.base_url.rstrip("/")
+        # The URL requests actually go to decides whether OpenRouter-only fields apply.
+        self.target_url = endpoint.chat_url if endpoint.chat_url is not None else chat_completions_url(self.base_url)
+        self.on_openrouter = is_openrouter_url(self.target_url)
         self.params = params
-        self.provider = provider if is_openrouter_url(self.base_url) else None
+        self.provider = provider if self.on_openrouter else None
         self.reference_fields = tuple(reference_fields)
         self.cache_token_floor = cache_token_floor
 
     def chat_completions_url(self) -> str:
-        """Return target OpenAI-compatible chat completions endpoint URL."""
-        return f"{self.base_url}/chat/completions"
+        """Return the chat completions URL: chat_url verbatim, else {base_url}/chat/completions (query string last)."""
+        return self.target_url
 
     def supports_anthropic_cache_control(self, system_block: str) -> bool:
         """Gate Anthropic cache_control breakpoints by model/route capability and token floor."""
@@ -111,7 +140,7 @@ class OpenAIAdapter:
             return False
         model_lower = self.endpoint.model.lower()
         is_anthropic_model = "anthropic/" in model_lower or "claude" in model_lower
-        supports_route = is_openrouter_url(self.base_url) or "anthropic.com" in self.base_url.lower()
+        supports_route = self.on_openrouter or "anthropic.com" in self.target_url.lower()
         approx_tokens = len(system_block) // 4
         return is_anthropic_model and supports_route and approx_tokens >= self.cache_token_floor
 
@@ -175,10 +204,16 @@ class OpenAIAdapter:
             payload["top_p"] = self.params.top_p
         if self.params.seed is not None:
             payload["seed"] = self.params.seed
-        if self.provider is not None and is_openrouter_url(self.base_url):
+        if self.provider is not None and self.on_openrouter:
             provider_dump = self.provider.model_dump(exclude_none=True)
             if provider_dump:
                 payload["provider"] = provider_dump
+        if self.params.reasoning_effort is not None:
+            # OpenRouter's documented form is reasoning.effort; OpenAI and Vertex take top-level reasoning_effort.
+            if self.on_openrouter:
+                payload["reasoning"] = {"effort": self.params.reasoning_effort}
+            else:
+                payload["reasoning_effort"] = self.params.reasoning_effort
         if output_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -197,6 +232,7 @@ class OpenAIAdapter:
         output_schema: dict[str, Any] | None = None,
     ) -> ParsedResponse:
         """Validate optional structured output and extract usage without mutating raw_response."""
+        _first_choice_message(raw_response)
         raw_model = raw_response.get("model")
         provider_model_id = raw_model if isinstance(raw_model, str) and raw_model else self.endpoint.model
 

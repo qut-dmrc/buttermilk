@@ -7,8 +7,9 @@ import hashlib
 import importlib.metadata
 import platform
 import subprocess
+import time
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -32,6 +33,9 @@ from buttermilk.config import (
     is_openrouter_url,
     load_raw_config,
     load_records,
+    placeholder_values,
+    require_unique_record_ids,
+    require_usable_base_url,
     resolve_criterion,
     resolve_endpoint_api_key,
     resolve_env_placeholders,
@@ -54,7 +58,11 @@ from buttermilk.schemas import (
 )
 from buttermilk.sink import ObservationSink
 from buttermilk.telemetry import configure_otel_if_enabled, get_logger
-from buttermilk.wrapper import ObservableWrapper
+from buttermilk.wrapper import ObservableWrapper, build_http_client
+
+# Flush completed observations to a new immutable part file at least this often, bounding loss on a hard kill.
+FLUSH_MAX_OBSERVATIONS = 500
+FLUSH_MAX_AGE_S = 2.0
 
 
 class CollectResult(BaseModel):
@@ -210,6 +218,10 @@ def _merge_active_settings(
     raw_sink = validated.sink.model_dump() if isinstance(validated.sink, SinkConfig) else validated.sink
     resolved_sink = resolve_env_placeholders(raw_sink)
     final_sink: str | SinkConfig = SinkConfig.model_validate(resolved_sink) if isinstance(resolved_sink, dict) else str(resolved_sink)
+    if isinstance(config, (str, Path)) and overrides.get("sink") is None:
+        # Like corpus and prompts, a relative local sink in buttermilk.yaml is relative to that file, not the CWD;
+        # otherwise re-running from another directory silently misses earlier results and re-pays for them.
+        final_sink = _anchor_local_sink(final_sink, base_dir)
 
     resolved_corpus: str | CorpusConfig | None = None
     if not has_records:
@@ -220,7 +232,19 @@ def _merge_active_settings(
     resolved_mcp = {
         name: MCPServerConfig.model_validate(resolve_env_placeholders(mcp_cfg.model_dump())) for name, mcp_cfg in validated.mcp_servers.items()
     }
-    resolved_llm_eps = [LLMEndpoint.model_validate(resolve_env_placeholders(ep.model_dump())) for ep in final_llm_eps]
+    # Resolve ${VAR} everywhere except the secret-bearing fields, which stay as templates: base_url, api_key and
+    # headers are resolved only in memory when the request is built, and the manifest and config_hash record the
+    # templates, so a token never reaches an output and rotating it does not look like a config change.
+    secret_fields = ("base_url", "chat_url", "api_key", "headers")
+    resolved_llm_eps = [
+        LLMEndpoint.model_validate(
+            {
+                **resolve_env_placeholders({k: v for k, v in ep.model_dump().items() if k not in secret_fields}),
+                **{k: getattr(ep, k) for k in secret_fields},
+            }
+        )
+        for ep in final_llm_eps
+    ]
     for wrapper in custom_wrappers:
         validate_env_syntax(wrapper.headers)
         wrapper.resolve_runtime_headers()
@@ -245,6 +269,14 @@ def _merge_active_settings(
     )
 
 
+def _anchor_local_sink(sink: str | SinkConfig, base_dir: Path) -> str | SinkConfig:
+    uri = sink.uri if isinstance(sink, SinkConfig) else sink
+    if "://" in uri or Path(uri).is_absolute():
+        return sink
+    anchored = str(base_dir / uri) + ("/" if uri.endswith("/") else "")
+    return sink.model_copy(update={"uri": anchored}) if isinstance(sink, SinkConfig) else anchored
+
+
 def _load_active_records(
     settings: _ActiveSettings,
     *,
@@ -256,6 +288,7 @@ def _load_active_records(
 ) -> list[Record]:
     if records is not None:
         loaded = list(records)
+        require_unique_record_ids(loaded, source="records")
         for rec in loaded:
             assert_no_reference_fields(rec, settings.reference_fields)
         if shard_count > 1:
@@ -279,6 +312,7 @@ def _load_active_records(
             limit=limit,
             shard_index=shard_index,
             shard_count=shard_count,
+            require_unique_ids=True,
         )
 
     if smoke is not None:
@@ -300,16 +334,21 @@ def _plan_cells(
     for ep in settings.llm_endpoints:
         ep_params = ep.params or settings.params
         assert ep_params is not None
-        effective_provider = ep.provider if ep.provider is not None else (settings.provider if is_openrouter_url(ep.base_url) else None)
-        if not is_openrouter_url(ep.base_url):
-            effective_provider = None
+        resolved_base_url = str(resolve_env_placeholders(ep.base_url))
+        resolved_chat_url = str(resolve_env_placeholders(ep.chat_url)) if ep.chat_url is not None else None
+        if resolved_chat_url is not None:
+            require_usable_base_url(resolved_chat_url, template=ep.target_url_template, endpoint_id=ep.id, field="chat_url")
+        else:
+            require_usable_base_url(resolved_base_url, template=ep.base_url, endpoint_id=ep.id)
+        on_openrouter = is_openrouter_url(resolved_chat_url or resolved_base_url)
+        effective_provider = (ep.provider if ep.provider is not None else settings.provider) if on_openrouter else None
 
         api_key = resolve_endpoint_api_key(ep)
         ep_backoff = ep.backoff or settings.backoff
         ep_repeats = ep.repeats if ep.repeats is not None else settings.repeats
         ep_concurrency = ep.concurrency if ep.concurrency is not None else settings.concurrency
         adapter = OpenAIAdapter(
-            ep,
+            ep.model_copy(update={"base_url": resolved_base_url, "chat_url": resolved_chat_url}),
             params=ep_params,
             provider=effective_provider,
             reference_fields=settings.reference_fields,
@@ -318,7 +357,7 @@ def _plan_cells(
             endpoint_id=ep.id,
             endpoint_kind="llm",
             model_alias=ep.id,
-            base_url=ep.base_url,
+            base_url=ep.target_url_template,
             provider_model_id=ep.model,
             headers=ep.headers,
             reference_fields=settings.reference_fields,
@@ -327,11 +366,14 @@ def _plan_cells(
             backoff=ep_backoff,
             adapter=adapter,
             api_key=api_key,
+            redactions={**placeholder_values(ep.api_key), **({"[api_key]": api_key} if api_key else {})},
         )
+        wrapper.resolve_runtime_headers()  # fail at setup (and in --dry-run) on unset or malformed header values
         manifest_endpoints[ep.id] = ResolvedEndpoint(
             endpoint_kind="llm",
             adapter="openai_compatible",
-            base_url=ep.base_url,
+            base_url=None if ep.chat_url is not None else ep.base_url,
+            chat_url=ep.chat_url,
             model_or_path=ep.model,
             openrouter_provider=effective_provider.model_dump(exclude_none=True) if effective_provider else None,
             explicit_generation_params=ep_params.model_dump(exclude_none=True),
@@ -346,10 +388,14 @@ def _plan_cells(
                 {
                     "id": ep.id,
                     "model": ep.model,
-                    "base_url": ep.base_url,
-                    "params": ep_params.model_dump(),
+                    # Templates, not resolved values: secrets stay out, and rotating a token keeps the identity.
+                    "base_url": None if ep.chat_url is not None else ep.base_url,
+                    **({"chat_url": ep.chat_url} if ep.chat_url is not None else {}),
+                    # exclude_none: a newly added optional parameter that is unset does not change existing hashes.
+                    "params": ep_params.model_dump(exclude_none=True),
                     "provider": effective_provider.model_dump() if effective_provider else None,
                     "reference_fields": settings.reference_fields,
+                    "headers": ep.headers,
                 }
             ),
         )
@@ -443,6 +489,7 @@ def _plan_cells(
                     "base_url": wrapper.base_url,
                     "provider_model_id": wrapper.provider_model_id,
                     "reference_fields": effective_wrapper.reference_fields,
+                    "headers": wrapper.headers,
                 }
             ),
         )
@@ -466,15 +513,121 @@ def _plan_cells(
     return planned, manifest_endpoints, provenance
 
 
+class _StreamingObservationWriter:
+    """Persist observations in small immutable part files as they complete, so an interrupted run keeps its paid-for results.
+
+    A batch is written when it reaches ``max_buffer`` observations, and ``run_age_ticker`` writes any observation that
+    has waited ``max_age_s``, so a slow tail of in-flight calls cannot hold finished rows in memory.
+    """
+
+    def __init__(self, sink: ObservationSink, *, run_id: str, shard_index: int, max_buffer: int, max_age_s: float) -> None:
+        self._sink = sink
+        self._run_id = run_id
+        self._shard_index = shard_index
+        self._max_buffer = max_buffer
+        self._max_age_s = max_age_s
+        self._buffer: list[Observation] = []
+        self._oldest: float | None = None
+        self._lock = anyio.Lock()
+        self.uris: list[str] = []
+        self.written = 0
+        self.ok_count = 0
+        self.error_count = 0
+
+    async def add(self, obs: Observation) -> None:
+        if not self._buffer:
+            self._oldest = time.monotonic()
+        self._buffer.append(obs)
+        if len(self._buffer) >= self._max_buffer:
+            await self.flush()
+
+    def _due(self) -> bool:
+        return bool(self._buffer) and self._oldest is not None and time.monotonic() - self._oldest >= self._max_age_s
+
+    async def run_age_ticker(self) -> None:
+        """Flush on age until cancelled; runs alongside the cells."""
+        interval = min(0.25, self._max_age_s / 4)
+        while True:
+            await anyio.sleep(interval)
+            if self._due():
+                await self.flush()
+
+    async def flush(self) -> None:
+        async with self._lock:
+            if not self._buffer:
+                return
+            batch, self._buffer, self._oldest = self._buffer, [], None
+            try:
+                # A started write always completes, so a cancelled run never loses or double-writes a batch.
+                with anyio.CancelScope(shield=True):
+                    uri = await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index)
+            except Exception:
+                # Keep the batch so the final flush retries it; the error still propagates and stops the run.
+                self._buffer[:0] = batch
+                self._oldest = time.monotonic()
+                raise
+            self.uris.append(uri)
+            self.written += len(batch)
+            self.ok_count += sum(1 for o in batch if o.status == "ok")
+            self.error_count += sum(1 for o in batch if o.status == "error")
+
+
+def _done_keys_under_current_config(
+    prior: list[Observation],
+    planned: list[_PlannedCell],
+    current: dict[str, ResolvedEndpoint],
+    sink: ObservationSink,
+) -> set[ObservationKey]:
+    """Return the backfill keys already collected *under the current endpoint config*, refusing when that is ambiguous.
+
+    The backfill key identifies an endpoint by its id only, so a prior ok row counts as done only if the manifest it
+    was written under records the same config_hash for that endpoint (model, base_url, params, provider, headers,
+    reference_fields). If the sink holds rows that would match a planned cell but were made under another config, and
+    nothing at all under the current one, the researcher has changed the endpoint under the same id: refuse rather
+    than guess. One ``backfill=False`` run starts the new config; after that, resume works normally and counts only
+    rows made under it.
+    """
+    relevant = [obs for obs in prior if obs.endpoint_id in current]
+    if not relevant:
+        return set()
+    manifests = sink.read_manifests_sync()
+    planned_keys = {cell.backfill_key for cell in planned}
+    done: set[ObservationKey] = set()
+    started: set[str] = set()
+    stale: dict[str, set[str]] = {}
+    for obs in relevant:
+        prior_manifest = manifests.get(obs.manifest_id)
+        if prior_manifest is None:
+            msg = f"Cannot verify backfill: observations for endpoint {obs.endpoint_id!r} reference manifest {obs.manifest_id!r}, which is missing from {sink.uri}"
+            raise ValueError(msg)
+        prior_ep = prior_manifest.endpoints.get(obs.endpoint_id)
+        if prior_ep is not None and prior_ep.config_hash == current[obs.endpoint_id].config_hash:
+            started.add(obs.endpoint_id)
+            if obs.status == "ok":
+                done.add(obs.backfill_key)
+        elif obs.backfill_key in planned_keys:
+            stale.setdefault(obs.endpoint_id, set()).add(prior_manifest.run_id)
+    for endpoint_id in sorted(set(stale) - started):
+        msg = (
+            f"Endpoint {endpoint_id!r} has changed since run(s) {sorted(stale[endpoint_id])} wrote observations to {sink.uri} "
+            f"(config_hash is now {current[endpoint_id].config_hash}: model, base_url, params, provider, headers or "
+            "reference_fields differ), and nothing has been collected under the new config yet. Rows made under the old "
+            "config are never counted as done for the new one. To start the new config in this sink, run once with "
+            "backfill=False / --no-backfill once (this re-collects every planned cell; old rows stay, tagged by their "
+            "manifest), then re-run normally to resume. Otherwise use a new endpoint id or a new sink."
+        )
+        raise ValueError(msg)
+    return done
+
+
 async def _execute_cells(
     todo: list[_PlannedCell],
     manifest: RunManifest,
     *,
     default_concurrency: int,
     transport: httpx.AsyncBaseTransport | None,
-) -> list[Observation]:
-    results: list[Observation | None] = [None] * len(todo)
-
+    on_observation: Callable[[Observation], Awaitable[None]],
+) -> None:
     # Group sequentially by endpoint to preserve prefix-major cache locality while bounding per-endpoint concurrency
     idx = 0
     while idx < len(todo):
@@ -486,16 +639,18 @@ async def _execute_cells(
         wrapper = todo[idx].wrapper
         conc = wrapper.concurrency if wrapper.concurrency is not None else default_concurrency
         limiter = anyio.Semaphore(conc)
-        ep_headers = wrapper.resolve_runtime_headers()
-        client_kwargs: dict[str, Any] = {"headers": ep_headers}
-        if transport is not None:
-            client_kwargs["transport"] = transport
+        client = build_http_client(
+            headers=wrapper.resolve_runtime_headers(),
+            policy=wrapper.backoff or BackoffConfig(),
+            concurrency=conc,
+            transport=transport,
+        )
 
-        async with httpx.AsyncClient(**client_kwargs) as client:
+        async with client:
 
-            async def _run_one(pos: int, cell: _PlannedCell, sem: anyio.Semaphore = limiter, http: httpx.AsyncClient = client) -> None:
+            async def _run_one(cell: _PlannedCell, sem: anyio.Semaphore = limiter, http: httpx.AsyncClient = client) -> None:
                 async with sem:
-                    results[pos] = await cell.wrapper.call(
+                    obs = await cell.wrapper.call(
                         cell.record,
                         manifest,
                         client=http,
@@ -507,14 +662,13 @@ async def _execute_cells(
                         request_hash=cell.request_hash,
                         repeat_idx=cell.repeat_idx,
                     )
+                await on_observation(obs)
 
             async with anyio.create_task_group() as tg:
                 for pos in range(idx, end):
-                    tg.start_soon(_run_one, pos, todo[pos])
+                    tg.start_soon(_run_one, todo[pos])
 
         idx = end
-
-    return [obs for obs in results if obs is not None]
 
 
 async def collect(
@@ -566,6 +720,12 @@ async def collect(
         endpoints=endpoints,
         has_records=records is not None,
     )
+    if settings.mcp_servers:
+        msg = (
+            f"mcp_servers {sorted(settings.mcp_servers)} are validated but not used by collect(): buttermilk v2.0 has no MCP "
+            "integration in the collection loop. Use the [mcp] client in your corpus-preparation step and remove mcp_servers here."
+        )
+        raise NotImplementedError(msg)
     loaded_records = _load_active_records(
         settings,
         records=records,
@@ -577,7 +737,10 @@ async def collect(
     planned, manifest_endpoints, provenance = _plan_cells(settings, loaded_records)
 
     sink_obj = ObservationSink(settings.sink)
-    existing = await sink_obj.existing_keys() if backfill else set()
+    existing: set[ObservationKey] = set()
+    if backfill:
+        prior = await sink_obj.read_observations()
+        existing = _done_keys_under_current_config(prior, planned, manifest_endpoints, sink_obj)
     todo = [cell for cell in planned if cell.backfill_key not in existing]
     skipped = len(planned) - len(todo)
 
@@ -628,28 +791,53 @@ async def collect(
         ).bind_sink(sink_obj)
 
     await sink_obj.write_manifest(manifest)
-    observations = await _execute_cells(
-        todo,
-        manifest,
-        default_concurrency=settings.concurrency,
-        transport=transport,
+    writer = _StreamingObservationWriter(
+        sink_obj,
+        run_id=run_id,
+        shard_index=shard_index,
+        max_buffer=FLUSH_MAX_OBSERVATIONS,
+        max_age_s=FLUSH_MAX_AGE_S,
     )
+    try:
+        async with anyio.create_task_group() as flush_tg:
+            flush_tg.start_soon(writer.run_age_ticker)
+            await _execute_cells(
+                todo,
+                manifest,
+                default_concurrency=settings.concurrency,
+                transport=transport,
+                on_observation=writer.add,
+            )
+            flush_tg.cancel_scope.cancel()
+    finally:
+        # Persist everything that completed even when the run is cancelled (Ctrl-C, SIGTERM) or a cell raised.
+        with anyio.CancelScope(shield=True):
+            await writer.flush()
 
-    obs_uris: list[str] = []
-    if observations:
-        part_uri = await sink_obj.write_observations(observations, run_id=run_id, shard_index=shard_index)
-        obs_uris.append(part_uri)
+    if smoke is not None:
+        await _verify_smoke_persistence(sink_obj, manifest, expected=writer.written)
 
-    ok_count = sum(1 for o in observations if o.status == "ok")
-    error_count = sum(1 for o in observations if o.status == "error")
+    logger.info("collect_finished", written=writer.written, ok=writer.ok_count, error=writer.error_count, parts=len(writer.uris))
     return CollectResult(
         manifest=manifest,
         sink_uri=sink_obj.uri,
-        observation_uris=obs_uris,
-        observations_written=len(observations),
+        observation_uris=writer.uris,
+        observations_written=writer.written,
         skipped_backfill=skipped,
-        ok_count=ok_count,
-        error_count=error_count,
+        ok_count=writer.ok_count,
+        error_count=writer.error_count,
         dry_run=False,
         pending_count=len(todo),
     ).bind_sink(sink_obj)
+
+
+async def _verify_smoke_persistence(sink: ObservationSink, manifest: RunManifest, *, expected: int) -> None:
+    """--smoke contract: read back this run's manifest and observations and fail loudly if anything is missing."""
+    stored = await sink.read_observations(run_id=manifest.run_id)
+    if len(stored) != expected:
+        msg = f"Smoke check failed: wrote {expected} observations for run {manifest.run_id} but read back {len(stored)} from {sink.uri}"
+        raise RuntimeError(msg)
+    persisted = await sink.read_manifest(manifest.manifest_id)
+    if persisted != manifest:
+        msg = f"Smoke check failed: manifest {manifest.manifest_id} read back from {sink.uri} does not match the written manifest"
+        raise RuntimeError(msg)

@@ -189,6 +189,21 @@ def _strip_nested(payload: Any, forbidden: set[str]) -> Any:
     return payload
 
 
+def find_reference_field_paths(raw: Any, reference_fields: Sequence[str]) -> set[str]:
+    """Return the configured reference field names that occur as a key anywhere inside raw."""
+    forbidden = set(reference_fields)
+    found: set[str] = set()
+    stack: list[Any] = [raw]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            found.update(key for key in item if key in forbidden)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
+
+
 def strip_reference_fields(
     raw: dict[str, Any],
     reference_fields: Sequence[str],
@@ -207,12 +222,19 @@ def strip_reference_fields(
         raise ValueError(msg)
 
     forbidden = set(reference_fields)
+    if id_field in forbidden:
+        msg = f"id_field {id_field!r} cannot also be listed in reference_fields: the record id is sent to every endpoint and written to every output"
+        raise ValueError(msg)
     if content_field in forbidden:
         msg = f"content_field {content_field!r} cannot also be listed in reference_fields"
         raise ValueError(msg)
 
     raw_content = raw[content_field]
     content: str | list[ContentPart]
+    if isinstance(raw_content, dict):
+        # str(dict) would send every nested key verbatim, reference fields included.
+        msg = f"Corpus content_field {content_field!r} must be a string or a list of content parts, got an object; flatten it in corpus preparation"
+        raise ValueError(msg)
     if isinstance(raw_content, list):
         content = [ContentPart.model_validate(_strip_nested(part, forbidden)) for part in raw_content]
     else:
@@ -252,6 +274,7 @@ class ResolvedEndpoint(BaseModel):
     endpoint_kind: Literal["llm", "cots", "rest"]
     adapter: str = Field(min_length=1)
     base_url: str | None = None
+    chat_url: str | None = None
     model_or_path: str = Field(min_length=1)
     openrouter_provider: dict[str, Any] | None = None
     explicit_generation_params: dict[str, Any] | None = None

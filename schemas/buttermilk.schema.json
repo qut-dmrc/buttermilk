@@ -21,6 +21,12 @@
           "minimum": 1,
           "title": "Max Attempts",
           "type": "integer"
+        },
+        "timeout_s": {
+          "default": 300.0,
+          "exclusiveMinimum": 0.0,
+          "title": "Timeout S",
+          "type": "number"
         }
       },
       "title": "BackoffConfig",
@@ -107,6 +113,27 @@
           ],
           "default": null,
           "title": "Seed"
+        },
+        "reasoning_effort": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "minimal",
+                "low",
+                "medium",
+                "high",
+                "xhigh",
+                "max"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Effort"
         }
       },
       "required": [
@@ -140,6 +167,18 @@
           "default": "https://openrouter.ai/api/v1",
           "title": "Base Url",
           "type": "string"
+        },
+        "chat_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Chat Url"
         },
         "api_key": {
           "anyOf": [

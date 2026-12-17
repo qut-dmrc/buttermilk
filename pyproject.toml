@@ -57,6 +57,7 @@ mcp = ["mcp>=2.0.0"]
 [dependency-groups]
 dev = [
   "mypy>=1.18.2",
+  "opentelemetry-sdk>=1.30.0",
   "pre-commit>=4.3.0",
   "pytest>=8.3.2",
   "pytest-anyio>=0.0.0",
@@ -66,6 +67,13 @@ dev = [
   "types-PyYAML>=6.0.12",
   "types-jsonschema>=4.20.0",
 ]
+
+# Local stand-ins used only by the `extras` test marker; install one group alongside its extra.
+test-s3 = ["moto[server]>=5.0.0"]
+test-gcs = []
+test-otel = []
+test-dlt = ["dlt[duckdb]>=1.0.0"]
+test-mcp = []
 
 [project.scripts]
 buttermilk = "buttermilk.cli:app"
@@ -121,6 +129,9 @@ markers = [
   "demo: slow tests with manual verification",
   "slow: tests taking over 10s",
   "endtoend: end-to-end tests requiring external environment",
+  "packaging: builds the wheel and installs it into a clean venv (needs uv and package index access)",
+  "extras: exercises an optional extra ([s3], [gcs], [otel], [dlt], [mcp]) against a local stand-in; needs that extra installed",
+  "live: makes real, billed API calls; skipped unless the BM_LIVE_* environment variables are set",
 ]
 testpaths = ["tests"]
 norecursedirs = ["docs", "*.egg-info", "*.egg", ".git", ".tox", ".venv"]
@@ -129,7 +140,7 @@ addopts = [
   "-rfEX",
   "--tb=short",
   "-m",
-  "not demo and not slow and not integration and not endtoend",
+  "not demo and not slow and not integration and not endtoend and not packaging and not extras and not live",
 ]
 
 [tool.ruff]

@@ -4,17 +4,19 @@
 from __future__ import annotations
 
 import copy
+import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Any, Literal
 
 import anyio
 import httpx
 
 from buttermilk.adapters.openai import OpenAIAdapter
-from buttermilk.config import BackoffConfig, resolve_env_placeholders
+from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
 from buttermilk.schemas import (
     Observation,
     ObservationRecordRef,
@@ -37,15 +39,69 @@ class _CapturedWireError(Exception):
         self.cause = cause
 
 
+def _decode_wire_body(response: httpx.Response) -> dict[str, Any] | list[Any] | str:
+    """Decode a 2xx body, keeping the exact wire text when it is not a JSON object or array."""
+    text = response.text
+    try:
+        decoded = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise _CapturedWireError(text, exc) from exc
+    if isinstance(decoded, (dict, list)):
+        return decoded
+    msg = f"Response body is JSON {type(decoded).__name__}, expected an object or array"
+    raise _CapturedWireError(text, TypeError(msg))
+
+
 def _extract_error_raw_response(exc: httpx.HTTPStatusError) -> dict[str, Any] | list[Any] | str | None:
     try:
         decoded = exc.response.json()
-        if isinstance(decoded, (dict, list, str)):
+        if isinstance(decoded, (dict, list)):
             return decoded
     except Exception:
         pass
     text = exc.response.text
     return text if text else None
+
+
+def _retry_after_seconds(response: httpx.Response) -> float | None:
+    """Parse a Retry-After header (delta-seconds or HTTP-date) into seconds, or None if absent/invalid."""
+    value = response.headers.get("Retry-After")
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return max(0.0, (when - datetime.now(tz=UTC)).total_seconds())
+
+
+def _backoff_delay(policy: BackoffConfig, attempt: int, retry_after: float | None = None) -> float:
+    """Exponential backoff, raised to any server Retry-After, never above max_delay_s."""
+    delay = policy.initial_delay_s * (2 ** (attempt - 1))
+    if retry_after is not None:
+        delay = max(delay, retry_after)
+    return min(policy.max_delay_s, delay)
+
+
+def build_http_client(
+    *, headers: dict[str, str], policy: BackoffConfig, concurrency: int, transport: httpx.AsyncBaseTransport | None = None
+) -> httpx.AsyncClient:
+    """Create an AsyncClient whose timeout and pool size follow the operational policy (not httpx's 5 s / 100 defaults)."""
+    kwargs: dict[str, Any] = {
+        "headers": headers,
+        "timeout": httpx.Timeout(policy.timeout_s),
+        "limits": httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency),
+    }
+    if transport is not None:
+        kwargs["transport"] = transport
+    return httpx.AsyncClient(**kwargs)
 
 
 class ObservableWrapper:
@@ -67,6 +123,7 @@ class ObservableWrapper:
         adapter: OpenAIAdapter | None = None,
         api_key: str | None = None,
         fn: HTTPHandler | None = None,
+        redactions: Mapping[str, str] | None = None,
     ) -> None:
         self.endpoint_id = endpoint_id
         self.endpoint_kind = endpoint_kind
@@ -81,16 +138,24 @@ class ObservableWrapper:
         self.adapter = adapter
         self.api_key = api_key
         self.fn = fn
+        # label -> secret value, removed from every error_message this wrapper records (raw_response stays untouched).
+        self._extra_redactions = dict(redactions or {})
+        if api_key:
+            self._extra_redactions.setdefault("[api_key]", api_key)
+
+    def secret_values(self) -> dict[str, str]:
+        """Every resolved value of a ${VAR} in base_url or headers, plus the api_key, keyed by a printable label."""
+        return {**placeholder_values([self.base_url, self.headers]), **self._extra_redactions}
 
     def resolve_runtime_headers(self) -> dict[str, str]:
         """Resolve header ${ENV_VAR} placeholders ephemerally in memory."""
         resolved: dict[str, str] = {}
         if self.api_key:
             resolved["Authorization"] = f"Bearer {self.api_key}"
-        if self.headers:
-            raw_headers = resolve_env_placeholders(self.headers)
-            if isinstance(raw_headers, dict):
-                resolved.update({str(k): str(v) for k, v in raw_headers.items()})
+        for key, template in self.headers.items():
+            value = str(resolve_env_placeholders(template))
+            require_clean_credential(value, template=template, what=f"header {key!r} of endpoint {self.endpoint_id!r}")
+            resolved[str(key)] = value
         return resolved
 
     async def _invoke_once(
@@ -123,9 +188,12 @@ class ObservableWrapper:
                 headers=resolved_headers,
             )
             response.raise_for_status()
-            wire = response.json()
+            wire = _decode_wire_body(response)
             wire_snapshot = copy.deepcopy(wire)
             try:
+                if not isinstance(wire, dict):
+                    msg = f"Chat completion body must be a JSON object, got {type(wire).__name__}"
+                    raise TypeError(msg)
                 parsed = self.adapter.parse_response(wire, output_schema=output_schema)
             except Exception as exc:
                 raise _CapturedWireError(wire_snapshot, exc) from exc
@@ -140,6 +208,9 @@ class ObservableWrapper:
             msg = f"Endpoint {self.endpoint_id!r} missing callable fn"
             raise RuntimeError(msg)
         raw_out = await self.fn(record, client)
+        if not isinstance(raw_out, (dict, list, str)):
+            msg = f"http_endpoint callable {self.endpoint_id!r} returned {type(raw_out).__name__}; expected decoded JSON (dict or list) or str"
+            raise TypeError(msg)
         return copy.deepcopy(raw_out), None, None, self.provider_model_id
 
     def _build_observation(
@@ -237,22 +308,28 @@ class ObservableWrapper:
                 raw_response = _extract_error_raw_response(exc)
                 error_type, error_message = type(exc).__name__, str(exc)
                 if exc.response.status_code in _RETRYABLE_STATUS_CODES and attempt < policy.max_attempts:
-                    await sleeper(min(policy.max_delay_s, policy.initial_delay_s * (2 ** (attempt - 1))))
+                    await sleeper(_backoff_delay(policy, attempt, _retry_after_seconds(exc.response)))
                     continue
                 break
             except httpx.RequestError as exc:
                 error_type, error_message = type(exc).__name__, str(exc)
                 if attempt < policy.max_attempts:
-                    await sleeper(min(policy.max_delay_s, policy.initial_delay_s * (2 ** (attempt - 1))))
+                    await sleeper(_backoff_delay(policy, attempt))
                     continue
                 break
             except _CapturedWireError as exc:
                 raw_response = exc.raw_response
                 error_type, error_message = type(exc.cause).__name__, str(exc.cause)
+                # Tokens were billed even though the output was unusable; keep cost accounting complete.
+                raw_usage = raw_response.get("usage") if isinstance(raw_response, dict) else None
+                usage = copy.deepcopy(raw_usage) if isinstance(raw_usage, dict) else None
                 break
             except Exception as exc:
                 error_type, error_message = type(exc).__name__, str(exc)
                 break
+        if error_message is not None:
+            # httpx puts the request URL (and any ${VAR} resolved into it) in its messages; user code may echo headers.
+            error_message = redact(error_message, self.secret_values())
         return status, final_attempt, raw_response, parsed_output, usage, provider_model_id, error_type, error_message
 
     async def call(
@@ -279,7 +356,7 @@ class ObservableWrapper:
 
         t0 = time.monotonic()
         owns_client = client is None
-        active_client = client or httpx.AsyncClient(headers=resolved_headers)
+        active_client = client or build_http_client(headers=resolved_headers, policy=policy, concurrency=1)
         if not owns_client and resolved_headers:
             for h_key, h_val in resolved_headers.items():
                 active_client.headers.setdefault(h_key, h_val)
@@ -353,7 +430,12 @@ def http_endpoint(
     concurrency: int | None = None,
     backoff: BackoffConfig | None = None,
 ) -> ObservableWrapper:
-    """Wrap an async COTS or REST/GraphQL callable in a generic ObservableWrapper."""
+    """Wrap an async COTS or REST/GraphQL callable in a generic ObservableWrapper.
+
+    The endpoint's config_hash (its identity for backfill) covers endpoint_id, kind, base_url, provider_model_id,
+    reference_fields and header templates, not ``fn`` itself: if you change what the callable does, give it a new
+    endpoint_id, or backfill will count earlier rows as done.
+    """
     resolved_id = endpoint_id or fn.__name__
     return ObservableWrapper(
         endpoint_id=resolved_id,
