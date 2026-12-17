@@ -51,7 +51,7 @@ Buttermilk v2.0 drops legacy 0.x subsystems and excludes heavy or redundant stac
 ## Documentation
 
 - [`docs/README.md`](docs/README.md): Documentation hub.
-- [`docs/specs/`](docs/specs/README.md): v2.0 architecture, observation/manifest schemas, and connector/starter specifications.
+- [`docs/specs/`](docs/specs/README.md): v2.0 architecture, observation/manifest schemas, and connector/configuration specifications.
 - [`docs/adr/`](docs/adr/README.md): MADR architectural decision records (`0001` through `0006`).
 - [`docs/plans/v2-release-plan.md`](docs/plans/v2-release-plan.md): Zero-backwards-compatibility v2.0 release plan, cut matrix, probes, and phases.
 - [`CONTRIBUTING.md`](CONTRIBUTING.md): Development setup (`uv`), testing markers, and licensing rules.

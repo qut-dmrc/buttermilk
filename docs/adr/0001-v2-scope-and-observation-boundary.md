@@ -7,12 +7,12 @@ Buttermilk v1 bundled LLM wrappers, toxicity classifiers, evaluation scoring, a 
 ## Considered Options
 
 - Retain the v1 monolith (orchestrated flows, evaluators, web UI, and external service wrappers inside core).
-- Scope Buttermilk v2.0 strictly to stateless observation capture ("Buttermilk observes; projects evaluate") via one generic `httpx` Observable API Wrapper distributed from git, leaving domain corpora, dbt/SQL models, validity filtering, IRR/statistics, and reporting to project repositories.
+- Scope Buttermilk v2.0 strictly to stateless observation capture ("Buttermilk observes; projects evaluate") via one generic `httpx` Observable API Wrapper, distributed from git, leaving domain corpora, dbt/SQL models, validity filtering, IRR/statistics, and reporting to project repositories.
 - Reduce Buttermilk to a prompt-rendering helper without a standard observation envelope or run manifest.
 
 ## Decision Outcome
 
-Chosen option: "Scope Buttermilk v2.0 strictly to stateless observation capture, with zero backwards compatibility for v1 UI, evaluation, or orchestration layers, because separating reproducible stimulus/response capture from study-owned analytical evaluation prevents upstream logic leaks while keeping core dependencies minimal.
+Chosen option: "Scope Buttermilk v2.0 strictly to stateless observation capture ("Buttermilk observes; projects evaluate") via one generic `httpx` Observable API Wrapper, distributed from git, leaving domain corpora, dbt/SQL models, validity filtering, IRR/statistics, and reporting to project repositories", with zero backwards compatibility for v1 UI, evaluation, or orchestration layers, because separating reproducible stimulus/response capture from study-owned analytical evaluation prevents upstream logic leaks while keeping core dependencies minimal.
 
 ### Consequences
 
@@ -26,4 +26,5 @@ Chosen option: "Scope Buttermilk v2.0 strictly to stateless observation capture,
 
 - Superseded v1 position: v1 combined agent workflows, `QualScore`/`LLMScorer` evaluators, off-the-shelf toxicity classifiers, and the `automod` web frontend inside the core Python package.
 - Superseded early v2 draft: proposed reusable cross-repo Copier fragments alongside `examples/study-starter/`.
-- Superseded v2 position: paired the library with a plain self-contained `examples/study-starter/` directory in this repository. Dropped because dbt and study scaffolding belong in the separate academicOps research-pipeline template and worked demos should come from real research projects. Buttermilk is also distributed from git (`buttermilk = { git = "https://github.com/qut-dmrc/buttermilk.git", tag = "v2.0.0" }`), not PyPI.
+- Superseded v2 position: paired the library with a plain self-contained `examples/study-starter/` directory in this repository. Dropped because dbt and study scaffolding belong in the separate academicOps research-pipeline template and worked demos should come from real research projects.
+- Current position: Buttermilk is distributed from git, not PyPI (`buttermilk = { git = "https://github.com/qut-dmrc/buttermilk.git", tag = "v2.0.0" }`).
