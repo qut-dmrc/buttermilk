@@ -22,7 +22,8 @@ from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Record, Sin
 from tests.wire_server import Reply, chat_completion, serve  # noqa: E402
 
 pytestmark = [pytest.mark.extras, pytest.mark.anyio]
-IMAGE = "fsouza/fake-gcs-server:1.52"
+# Pinned by digest (multi-arch index of tag 1.52) so a re-pushed tag cannot change what CI runs.
+IMAGE = "fsouza/fake-gcs-server:1.52@sha256:666f86b873120818b10a5e68d99401422fcf8b00c1f27fe89599c35236f48b4c"
 # Never let these tests touch real Google Cloud: anonymous token, emulator-only bucket names.
 ANON = {"token": "anon", "project": "bm-fake-project"}
 

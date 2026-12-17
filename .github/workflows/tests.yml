@@ -82,6 +82,9 @@ jobs:
         run: uv sync --locked --no-upgrade --group dev --extra ${{ matrix.extra }} --group test-${{ matrix.extra }}
 
       - name: Run extras tests in isolation
+        # BM_REQUIRE_EXTRA turns any skip in this extra's own tests into a failure (see tests/extras/conftest.py).
+        env:
+          BM_REQUIRE_EXTRA: ${{ matrix.extra }}
         run: uv run --no-sync pytest tests/extras -m extras -v -rs
 
   packaging-and-slow:
