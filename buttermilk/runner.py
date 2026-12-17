@@ -33,6 +33,7 @@ from buttermilk.config import (
     is_openrouter_url,
     load_raw_config,
     load_records,
+    require_unique_record_ids,
     resolve_criterion,
     resolve_endpoint_api_key,
     resolve_env_placeholders,
@@ -215,6 +216,10 @@ def _merge_active_settings(
     raw_sink = validated.sink.model_dump() if isinstance(validated.sink, SinkConfig) else validated.sink
     resolved_sink = resolve_env_placeholders(raw_sink)
     final_sink: str | SinkConfig = SinkConfig.model_validate(resolved_sink) if isinstance(resolved_sink, dict) else str(resolved_sink)
+    if isinstance(config, (str, Path)) and overrides.get("sink") is None:
+        # Like corpus and prompts, a relative local sink in buttermilk.yaml is relative to that file, not the CWD;
+        # otherwise re-running from another directory silently misses earlier results and re-pays for them.
+        final_sink = _anchor_local_sink(final_sink, base_dir)
 
     resolved_corpus: str | CorpusConfig | None = None
     if not has_records:
@@ -250,6 +255,14 @@ def _merge_active_settings(
     )
 
 
+def _anchor_local_sink(sink: str | SinkConfig, base_dir: Path) -> str | SinkConfig:
+    uri = sink.uri if isinstance(sink, SinkConfig) else sink
+    if "://" in uri or Path(uri).is_absolute():
+        return sink
+    anchored = str(base_dir / uri) + ("/" if uri.endswith("/") else "")
+    return sink.model_copy(update={"uri": anchored}) if isinstance(sink, SinkConfig) else anchored
+
+
 def _load_active_records(
     settings: _ActiveSettings,
     *,
@@ -261,6 +274,7 @@ def _load_active_records(
 ) -> list[Record]:
     if records is not None:
         loaded = list(records)
+        require_unique_record_ids(loaded, source="records")
         for rec in loaded:
             assert_no_reference_fields(rec, settings.reference_fields)
         if shard_count > 1:
@@ -284,6 +298,7 @@ def _load_active_records(
             limit=limit,
             shard_index=shard_index,
             shard_count=shard_count,
+            require_unique_ids=True,
         )
 
     if smoke is not None:

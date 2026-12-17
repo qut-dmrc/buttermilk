@@ -189,6 +189,21 @@ def _strip_nested(payload: Any, forbidden: set[str]) -> Any:
     return payload
 
 
+def find_reference_field_paths(raw: Any, reference_fields: Sequence[str]) -> set[str]:
+    """Return the configured reference field names that occur as a key anywhere inside raw."""
+    forbidden = set(reference_fields)
+    found: set[str] = set()
+    stack: list[Any] = [raw]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            found.update(key for key in item if key in forbidden)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
+
+
 def strip_reference_fields(
     raw: dict[str, Any],
     reference_fields: Sequence[str],
@@ -213,6 +228,10 @@ def strip_reference_fields(
 
     raw_content = raw[content_field]
     content: str | list[ContentPart]
+    if isinstance(raw_content, dict):
+        # str(dict) would send every nested key verbatim, reference fields included.
+        msg = f"Corpus content_field {content_field!r} must be a string or a list of content parts, got an object; flatten it in corpus preparation"
+        raise ValueError(msg)
     if isinstance(raw_content, list):
         content = [ContentPart.model_validate(_strip_nested(part, forbidden)) for part in raw_content]
     else:

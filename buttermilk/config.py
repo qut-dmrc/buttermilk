@@ -9,6 +9,7 @@ import io
 import json
 import os
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -18,7 +19,7 @@ import fsspec
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from buttermilk.schemas import Record, strip_reference_fields
+from buttermilk.schemas import Record, find_reference_field_paths, strip_reference_fields
 
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 JSON_SCHEMA_DIALECT = "https://json-schema.org/draft/2020-12/schema"
@@ -303,28 +304,44 @@ def export_config_schema(output_path: str | Path | None = None) -> dict[str, Any
     return schema
 
 
+_PROMPT_FILE_SUFFIXES = frozenset({".md", ".txt", ".j2", ".jinja", ".jinja2", ".prompt", ".json", ".yaml", ".yml"})
+
+
+def _looks_like_file_reference(value: str) -> bool:
+    """True for a single-line string ending in a prompt-file suffix that is not itself a Jinja template."""
+    if "\n" in value or "{{" in value or "{%" in value:
+        return False
+    return Path(value).suffix.lower() in _PROMPT_FILE_SUFFIXES
+
+
+def _resolve_existing_file(value: str, base_dir: Path | None) -> Path | None:
+    candidate = Path(value)
+    if not candidate.is_absolute() and base_dir is not None and (base_dir / candidate).is_file():
+        return base_dir / candidate
+    if candidate.is_file():
+        return candidate
+    if _looks_like_file_reference(value):
+        where = f" (looked in {base_dir} and the working directory)" if base_dir is not None else ""
+        msg = f"Prompt/criterion file not found: {value!r}{where}. Refusing to send the path itself as prompt text."
+        raise FileNotFoundError(msg)
+    return None
+
+
 def resolve_text_or_path(value: str | Path | None, *, base_dir: Path | None = None) -> str | None:
-    """Load UTF-8 text from an existing file path, or return literal string."""
+    """Load UTF-8 text from an existing file path, or return literal string; a missing *.md/*.j2/... path raises."""
     if value is None:
         return None
     if isinstance(value, Path):
         return value.read_text(encoding="utf-8")
-    candidate = Path(value)
-    if not candidate.is_absolute() and base_dir is not None and (base_dir / candidate).is_file():
-        return (base_dir / candidate).read_text(encoding="utf-8")
-    if candidate.is_file():
-        return candidate.read_text(encoding="utf-8")
-    return value
+    target = _resolve_existing_file(value, base_dir)
+    return target.read_text(encoding="utf-8") if target is not None else value
 
 
 def resolve_criterion(entry: str, *, base_dir: Path | None = None) -> tuple[str, str]:
     """Return (criterion_label, criterion_rubric_text) for a criterion string or file path."""
-    candidate = Path(entry)
-    if not candidate.is_absolute() and base_dir is not None and (base_dir / candidate).is_file():
-        target = base_dir / candidate
+    target = _resolve_existing_file(entry, base_dir)
+    if target is not None:
         return target.stem, target.read_text(encoding="utf-8")
-    if candidate.is_file():
-        return candidate.stem, candidate.read_text(encoding="utf-8")
     return entry, entry
 
 
@@ -390,6 +407,37 @@ def _read_raw_rows_from_uri(uri: str) -> list[dict[str, Any]]:
     raise ValueError(msg)
 
 
+def require_unique_record_ids(records: Sequence[Record], *, source: str) -> None:
+    """Fail loudly on duplicate record ids, which would make observations ambiguous to attribute."""
+    counts = Counter(rec.record_id for rec in records)
+    duplicates = sorted(rid for rid, n in counts.items() if n > 1)
+    if duplicates:
+        msg = f"Duplicate record_id values in {source} ({len(duplicates)} ids, e.g. {duplicates[:10]}); observations would be ambiguous to attribute"
+        raise ValueError(msg)
+
+
+def _require_reference_fields_present(raw_rows: list[dict[str, Any]], reference_fields: Sequence[str], *, uri: str) -> None:
+    """Fail loudly when a declared reference field occurs nowhere in the corpus.
+
+    Stripping matches key names exactly (at any depth). A typo ("groundtruth") or a dotted path
+    ("annotations.gold") would otherwise strip nothing and silently send the labels to the model.
+    """
+    if not reference_fields or not raw_rows:
+        return
+    found: set[str] = set()
+    for row in raw_rows:
+        found |= find_reference_field_paths(row, reference_fields)
+        if len(found) == len(set(reference_fields)):
+            return
+    missing = sorted(set(reference_fields) - found)
+    msg = (
+        f"reference_fields {missing} do not occur as a key anywhere in corpus {uri!r}; "
+        "names must match corpus keys exactly (nested keys are matched by name, not by dotted path). "
+        "Refusing to run because a misspelt reference field would leak the labels it was meant to hide."
+    )
+    raise ValueError(msg)
+
+
 def load_records(
     source: str | Path | CorpusConfig,
     *,
@@ -400,8 +448,13 @@ def load_records(
     limit: int | None = None,
     shard_index: int = 0,
     shard_count: int = 1,
+    require_unique_ids: bool = True,
 ) -> list[Record]:
-    """Load corpus items via fsspec, stripping configured reference_fields and slicing shards."""
+    """Load corpus items via fsspec, stripping configured reference_fields and slicing shards.
+
+    Duplicate record ids fail loudly (checked across the whole corpus, before sharding) unless
+    require_unique_ids=False.
+    """
     if shard_count < 1:
         msg = f"shard_count must be >= 1, got {shard_count}"
         raise ValueError(msg)
@@ -421,6 +474,7 @@ def load_records(
         resolved_metadata_fields = metadata_fields
 
     raw_rows = _read_raw_rows_from_uri(uri)
+    _require_reference_fields_present(raw_rows, reference_fields, uri=uri)
     records = [
         strip_reference_fields(
             row,
@@ -432,6 +486,8 @@ def load_records(
         )
         for row in raw_rows
     ]
+    if require_unique_ids:
+        require_unique_record_ids(records, source=uri)
     if shard_count > 1:
         records = [rec for idx, rec in enumerate(records) if idx % shard_count == shard_index]
     if limit is not None:

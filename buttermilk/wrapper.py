@@ -90,7 +90,9 @@ def _backoff_delay(policy: BackoffConfig, attempt: int, retry_after: float | Non
     return min(policy.max_delay_s, delay)
 
 
-def build_http_client(*, headers: dict[str, str], policy: BackoffConfig, concurrency: int, transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
+def build_http_client(
+    *, headers: dict[str, str], policy: BackoffConfig, concurrency: int, transport: httpx.AsyncBaseTransport | None = None
+) -> httpx.AsyncClient:
     """Create an AsyncClient whose timeout and pool size follow the operational policy (not httpx's 5 s / 100 defaults)."""
     kwargs: dict[str, Any] = {
         "headers": headers,
