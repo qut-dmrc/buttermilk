@@ -33,7 +33,9 @@ from buttermilk.config import (
     is_openrouter_url,
     load_raw_config,
     load_records,
+    placeholder_values,
     require_unique_record_ids,
+    require_usable_base_url,
     resolve_criterion,
     resolve_endpoint_api_key,
     resolve_env_placeholders,
@@ -230,7 +232,19 @@ def _merge_active_settings(
     resolved_mcp = {
         name: MCPServerConfig.model_validate(resolve_env_placeholders(mcp_cfg.model_dump())) for name, mcp_cfg in validated.mcp_servers.items()
     }
-    resolved_llm_eps = [LLMEndpoint.model_validate(resolve_env_placeholders(ep.model_dump())) for ep in final_llm_eps]
+    # Resolve ${VAR} everywhere except the secret-bearing fields, which stay as templates: base_url, api_key and
+    # headers are resolved only in memory when the request is built, and the manifest and config_hash record the
+    # templates, so a token never reaches an output and rotating it does not look like a config change.
+    secret_fields = ("base_url", "api_key", "headers")
+    resolved_llm_eps = [
+        LLMEndpoint.model_validate(
+            {
+                **resolve_env_placeholders({k: v for k, v in ep.model_dump().items() if k not in secret_fields}),
+                **{k: getattr(ep, k) for k in secret_fields},
+            }
+        )
+        for ep in final_llm_eps
+    ]
     for wrapper in custom_wrappers:
         validate_env_syntax(wrapper.headers)
         wrapper.resolve_runtime_headers()
@@ -320,16 +334,17 @@ def _plan_cells(
     for ep in settings.llm_endpoints:
         ep_params = ep.params or settings.params
         assert ep_params is not None
-        effective_provider = ep.provider if ep.provider is not None else (settings.provider if is_openrouter_url(ep.base_url) else None)
-        if not is_openrouter_url(ep.base_url):
-            effective_provider = None
+        resolved_base_url = str(resolve_env_placeholders(ep.base_url))
+        require_usable_base_url(resolved_base_url, template=ep.base_url, endpoint_id=ep.id)
+        on_openrouter = is_openrouter_url(resolved_base_url)
+        effective_provider = (ep.provider if ep.provider is not None else settings.provider) if on_openrouter else None
 
         api_key = resolve_endpoint_api_key(ep)
         ep_backoff = ep.backoff or settings.backoff
         ep_repeats = ep.repeats if ep.repeats is not None else settings.repeats
         ep_concurrency = ep.concurrency if ep.concurrency is not None else settings.concurrency
         adapter = OpenAIAdapter(
-            ep,
+            ep.model_copy(update={"base_url": resolved_base_url}),
             params=ep_params,
             provider=effective_provider,
             reference_fields=settings.reference_fields,
@@ -347,7 +362,9 @@ def _plan_cells(
             backoff=ep_backoff,
             adapter=adapter,
             api_key=api_key,
+            redactions={**placeholder_values(ep.api_key), **({"[api_key]": api_key} if api_key else {})},
         )
+        wrapper.resolve_runtime_headers()  # fail at setup (and in --dry-run) on unset or malformed header values
         manifest_endpoints[ep.id] = ResolvedEndpoint(
             endpoint_kind="llm",
             adapter="openai_compatible",
@@ -370,6 +387,7 @@ def _plan_cells(
                     "params": ep_params.model_dump(),
                     "provider": effective_provider.model_dump() if effective_provider else None,
                     "reference_fields": settings.reference_fields,
+                    "headers": ep.headers,
                 }
             ),
         )
@@ -463,6 +481,7 @@ def _plan_cells(
                     "base_url": wrapper.base_url,
                     "provider_model_id": wrapper.provider_model_id,
                     "reference_fields": effective_wrapper.reference_fields,
+                    "headers": wrapper.headers,
                 }
             ),
         )

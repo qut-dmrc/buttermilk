@@ -7,7 +7,7 @@ import copy
 import json
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any, Literal
@@ -16,7 +16,7 @@ import anyio
 import httpx
 
 from buttermilk.adapters.openai import OpenAIAdapter
-from buttermilk.config import BackoffConfig, resolve_env_placeholders
+from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
 from buttermilk.schemas import (
     Observation,
     ObservationRecordRef,
@@ -123,6 +123,7 @@ class ObservableWrapper:
         adapter: OpenAIAdapter | None = None,
         api_key: str | None = None,
         fn: HTTPHandler | None = None,
+        redactions: Mapping[str, str] | None = None,
     ) -> None:
         self.endpoint_id = endpoint_id
         self.endpoint_kind = endpoint_kind
@@ -137,16 +138,24 @@ class ObservableWrapper:
         self.adapter = adapter
         self.api_key = api_key
         self.fn = fn
+        # label -> secret value, removed from every error_message this wrapper records (raw_response stays untouched).
+        self._extra_redactions = dict(redactions or {})
+        if api_key:
+            self._extra_redactions.setdefault("[api_key]", api_key)
+
+    def secret_values(self) -> dict[str, str]:
+        """Every resolved value of a ${VAR} in base_url or headers, plus the api_key, keyed by a printable label."""
+        return {**placeholder_values([self.base_url, self.headers]), **self._extra_redactions}
 
     def resolve_runtime_headers(self) -> dict[str, str]:
         """Resolve header ${ENV_VAR} placeholders ephemerally in memory."""
         resolved: dict[str, str] = {}
         if self.api_key:
             resolved["Authorization"] = f"Bearer {self.api_key}"
-        if self.headers:
-            raw_headers = resolve_env_placeholders(self.headers)
-            if isinstance(raw_headers, dict):
-                resolved.update({str(k): str(v) for k, v in raw_headers.items()})
+        for key, template in self.headers.items():
+            value = str(resolve_env_placeholders(template))
+            require_clean_credential(value, template=template, what=f"header {key!r} of endpoint {self.endpoint_id!r}")
+            resolved[str(key)] = value
         return resolved
 
     async def _invoke_once(
@@ -318,6 +327,9 @@ class ObservableWrapper:
             except Exception as exc:
                 error_type, error_message = type(exc).__name__, str(exc)
                 break
+        if error_message is not None:
+            # httpx puts the request URL (and any ${VAR} resolved into it) in its messages; user code may echo headers.
+            error_message = redact(error_message, self.secret_values())
         return status, final_attempt, raw_response, parsed_output, usage, provider_model_id, error_type, error_message
 
     async def call(

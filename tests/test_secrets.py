@@ -99,3 +99,96 @@ async def test_missing_secret_error_names_the_variable_not_a_value(tmp_path: Pat
         await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
     assert LLM_SECRET not in str(info.value)
     assert not list(tmp_path.iterdir())
+
+
+def _ep(base_url: str, **kwargs: object) -> LLMEndpoint:
+    return LLMEndpoint(
+        id="model_alias",
+        model="vendor/model_alias",
+        base_url=base_url,
+        params=GenerationParams(temperature=0.0, max_tokens=8),
+        backoff=BackoffConfig(initial_delay_s=0.001, max_delay_s=0.002, max_attempts=1),
+        **kwargs,  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize("bad", ["sk-SECRET-KEY-123\r", "sk-SECRET-KEY-123\n", " sk-SECRET-KEY-123", "sk-SECRET-KEY-123 ", "sk-SECRET\tKEY-123"])
+@pytest.mark.parametrize("where", ["api_key", "header"])
+async def test_secret_with_control_characters_or_padding_fails_at_setup_without_echoing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], bad: str, where: str
+) -> None:
+    """A CRLF .env file must not turn into an httpx header error that quotes the Authorization value."""
+    monkeypatch.setenv("MY_API_KEY", bad)
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        ep = _ep(srv.base_url, api_key="${MY_API_KEY}") if where == "api_key" else _ep(srv.base_url, headers={"X-Key": "${MY_API_KEY}"})
+        for dry_run in (True, False):
+            with pytest.raises(ValueError, match="MY_API_KEY") as info:
+                await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl", dry_run=dry_run)
+            assert "SECRET" not in str(info.value)
+        assert srv.requests == []
+    assert "SECRET" not in "".join(capfd.readouterr())
+    assert not list(tmp_path.iterdir())
+
+
+async def test_secret_in_base_url_stays_out_of_manifest_errors_logs_and_spans(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], spans: InMemorySpanExporter
+) -> None:
+    monkeypatch.setenv("GW_TOKEN", "SECRET-PATH-TOKEN")
+    monkeypatch.setenv("MY_API_KEY", "sk-SECRET-KEY-123")
+    spans.clear()
+    sink = tmp_path / "study" / "obs.jsonl"
+    with serve(lambda _: Reply.json({"error": "nope"}, status=401)) as srv:
+        ep = _ep(srv.base_url + "/${GW_TOKEN}/v1", api_key="${MY_API_KEY}")
+        res = await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=sink)
+        assert srv.requests[0].path == "/SECRET-PATH-TOKEN/v1/chat/completions"
+    obs = buttermilk.ObservationSink(sink).read_observations_sync()
+    assert res.error_count == 1
+    assert obs[0].error_message is not None
+    assert "${GW_TOKEN}" in obs[0].error_message, obs[0].error_message  # the URL is still recognisable
+    assert res.manifest.endpoints["model_alias"].base_url == srv.base_url + "/${GW_TOKEN}/v1"
+    persisted = "".join(p.read_text(encoding="utf-8") for p in (tmp_path / "study").rglob("*") if p.is_file())
+    span_dump = "".join(s.to_json() for s in spans.get_finished_spans())
+    for name, blob in {"sink": persisted, "logs": "".join(capfd.readouterr()), "spans": span_dump, "result": repr(res)}.items():
+        assert "SECRET" not in blob, f"secret leaked into {name}"
+
+
+async def test_raw_response_is_kept_verbatim_even_when_the_server_echoes_a_secret(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """raw_response is the untouched wire body by design; only buttermilk's own text (error_message) is redacted."""
+    monkeypatch.setenv("GW_TOKEN", "SECRET-PATH-TOKEN")
+    with serve(lambda req: Reply.json({"error": {"message": f"bad path {req.path}"}}, status=404)) as srv:
+        await buttermilk.collect(
+            records=[Record(record_id="a", content="x")], endpoints=[_ep(srv.base_url + "/${GW_TOKEN}/v1")], sink=tmp_path / "o.jsonl"
+        )
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert obs.raw_response == {"error": {"message": "bad path /SECRET-PATH-TOKEN/v1/chat/completions"}}
+    assert "SECRET" not in (obs.error_message or "")
+
+
+async def test_rotating_a_token_in_base_url_or_header_does_not_block_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sink = tmp_path / "o.jsonl"
+    records = [Record(record_id=f"r{i}", content="x") for i in range(3)]
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        ep = _ep(srv.base_url + "/${GW_TOKEN}/v1", headers={"X-Key": "${HDR_TOKEN}"})
+        monkeypatch.setenv("GW_TOKEN", "tok-AAAA")
+        monkeypatch.setenv("HDR_TOKEN", "hdr-AAAA")
+        first = await buttermilk.collect(records=records, endpoints=[ep], sink=sink)
+        monkeypatch.setenv("GW_TOKEN", "tok-BBBB")
+        monkeypatch.setenv("HDR_TOKEN", "hdr-BBBB")
+        again = await buttermilk.collect(records=records, endpoints=[ep], sink=sink, dry_run=True)
+    assert first.ok_count == 3
+    assert again.pending_count == 0
+    assert again.manifest.endpoints["model_alias"].config_hash == first.manifest.endpoints["model_alias"].config_hash
+
+
+async def test_redacts_resolved_values_from_http_endpoint_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BM_COTS_KEY", COTS_SECRET)
+
+    async def leaky(_: Record, client: httpx.AsyncClient) -> dict[str, object]:
+        msg = f"upstream rejected {client.headers['Authorization']}"
+        raise RuntimeError(msg)
+
+    ep = buttermilk.http_endpoint(leaky, endpoint_kind="cots", headers={"Authorization": "Bearer ${BM_COTS_KEY}"})
+    res = await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert res.error_count == 1
+    assert obs.error_message == "upstream rejected Bearer ${BM_COTS_KEY}"

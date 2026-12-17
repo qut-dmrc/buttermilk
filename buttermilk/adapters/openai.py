@@ -12,7 +12,7 @@ import jinja2
 import jsonschema
 from pydantic import BaseModel, ConfigDict
 
-from buttermilk.config import GenerationParams, LLMEndpoint, OpenRouterProviderConfig, is_openrouter_url
+from buttermilk.config import GenerationParams, LLMEndpoint, OpenRouterProviderConfig, chat_completions_url, is_openrouter_url
 from buttermilk.schemas import ContentPart, Record, RunManifest, assert_no_reference_fields
 
 
@@ -128,8 +128,8 @@ class OpenAIAdapter:
         self.cache_token_floor = cache_token_floor
 
     def chat_completions_url(self) -> str:
-        """Return target OpenAI-compatible chat completions endpoint URL."""
-        return f"{self.base_url}/chat/completions"
+        """Return target OpenAI-compatible chat completions endpoint URL (any base_url query string stays last)."""
+        return chat_completions_url(self.base_url)
 
     def supports_anthropic_cache_control(self, system_block: str) -> bool:
         """Gate Anthropic cache_control breakpoints by model/route capability and token floor."""

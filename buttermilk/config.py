@@ -15,7 +15,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import fsspec
 import yaml
@@ -81,6 +81,82 @@ def resolve_env_placeholders(value: Any, *, env: Mapping[str, str] | None = None
     if isinstance(value, list):
         return [resolve_env_placeholders(item, env=environ) for item in value]
     return value
+
+
+def placeholder_values(value: Any, *, env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Map each ``${VAR}`` placeholder in ``value`` (recursively) to its current non-empty value, for redaction."""
+    environ = env if env is not None else os.environ
+    found: dict[str, str] = {}
+    if isinstance(value, str):
+        for match in _DOLLAR_TOKEN_RE.finditer(value):
+            name = match.group(1)
+            if name and environ.get(name):
+                found["${" + name + "}"] = environ[name]
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            found.update(placeholder_values(key, env=environ))
+            found.update(placeholder_values(item, env=environ))
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            found.update(placeholder_values(item, env=environ))
+    return found
+
+
+def redact(text: str, secrets: Mapping[str, str]) -> str:
+    """Replace every secret value in ``text`` with its label (e.g. ``${API_KEY}``), longest value first."""
+    for label, value in sorted(secrets.items(), key=lambda item: len(item[1]), reverse=True):
+        if value:
+            text = text.replace(value, label)
+    return text
+
+
+def _describe_template(template: str) -> str:
+    """Name a configured value without revealing it: show it only if it is built from ${VAR} placeholders."""
+    return f"({template})" if _DOLLAR_TOKEN_RE.search(template) else "(literal value not shown)"
+
+
+def require_clean_credential(resolved: str, *, template: str, what: str) -> None:
+    """Refuse credentials with control characters or surrounding whitespace before they reach an HTTP header.
+
+    A key read from a CRLF ``.env`` file ends in ``\\r``; httpx would reject the header and quote its value in the
+    error, which then lands in ``error_message``. The error here names the setting, never the value.
+    """
+    if resolved != resolved.strip() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in resolved):
+        msg = (
+            f"{what} {_describe_template(template)} contains a control character or leading/trailing whitespace "
+            "(value not shown). Fix the environment variable, e.g. strip CRLF line endings from your .env file."
+        )
+        raise ValueError(msg)
+
+
+def normalize_base_url(base_url: str) -> str:
+    """Drop trailing slashes from the path so ``.../v1`` and ``.../v1/`` are one endpoint; keep any query string."""
+    if "#" in base_url:
+        msg = f"base_url {base_url!r} must not contain a '#fragment'; it would never be sent"
+        raise ValueError(msg)
+    parts = urlsplit(base_url)
+    return urlunsplit(parts._replace(path=parts.path.rstrip("/")))
+
+
+def require_usable_base_url(resolved: str, *, template: str, endpoint_id: str) -> None:
+    """Check the resolved base_url at setup, naming only the unresolved template in the error."""
+    parts = urlsplit(resolved)
+    problems = []
+    if parts.scheme not in {"http", "https"}:
+        problems.append("scheme must be http or https")
+    if not parts.hostname:
+        problems.append("host is missing")
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in resolved):
+        problems.append("contains whitespace or control characters")
+    if problems:
+        msg = f"Endpoint {endpoint_id!r} base_url {template!r} is not usable once resolved: {'; '.join(problems)}"
+        raise ValueError(msg)
+
+
+def chat_completions_url(base_url: str) -> str:
+    """Append /chat/completions to the base_url path, keeping its query string after the path."""
+    parts = urlsplit(base_url)
+    return urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/chat/completions"))
 
 
 class GenerationParams(BaseModel):
@@ -170,6 +246,7 @@ class LLMEndpoint(BaseModel):
         validate_env_syntax(self.base_url)
         validate_env_syntax(self.api_key)
         validate_env_syntax(self.headers)
+        self.base_url = normalize_base_url(self.base_url)
         return self
 
 
@@ -252,6 +329,7 @@ def resolve_endpoint_api_key(endpoint: LLMEndpoint, *, env: Mapping[str, str] | 
         if not resolved:
             msg = f"Resolved empty api_key for endpoint {endpoint.id!r}"
             raise ValueError(msg)
+        require_clean_credential(resolved, template=endpoint.api_key, what=f"api_key of endpoint {endpoint.id!r}")
         return resolved
 
     header_keys = {k.lower() for k in endpoint.headers}
@@ -263,6 +341,7 @@ def resolve_endpoint_api_key(endpoint: LLMEndpoint, *, env: Mapping[str, str] | 
         if not token:
             msg = f"OpenRouter endpoint {endpoint.id!r} requires OPENROUTER_API_KEY in environment"
             raise ValueError(msg)
+        require_clean_credential(token, template="${OPENROUTER_API_KEY}", what=f"api_key of endpoint {endpoint.id!r}")
         return token
     return None
 
