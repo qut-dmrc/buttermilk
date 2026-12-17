@@ -13,7 +13,9 @@ import time
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
+from buttermilk.cli import app
 from tests.wire_server import Reply, WireRequest, chat_completion, serve
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -116,8 +118,23 @@ def test_exit_code_1_on_invalid_setup_with_no_calls(tmp_path: Path, mutate: obje
     assert "tok-SECRET-cli-123" not in proc.stderr + proc.stdout
 
 
-def test_sigterm_flushes_completed_observations_and_exits_130(tmp_path: Path) -> None:
-    with serve(lambda _: Reply.json(chat_completion("ok"), delay_s=0.05)) as srv:
+@pytest.mark.parametrize(
+    ("sig", "code", "sigint_ignored"),
+    [(signal.SIGTERM, 143, False), (signal.SIGTERM, 143, True), (signal.SIGINT, 130, False)],
+    ids=["sigterm", "sigterm-with-sigint-ignored", "sigint"],
+)
+def test_signal_flushes_completed_observations_and_exits_with_the_signal_code(tmp_path: Path, sig: int, code: int, sigint_ignored: bool) -> None:
+    """SIGTERM must stop the run even when SIGINT is inherited as ignored (e.g. `buttermilk collect ... &` in a script)."""
+    held = threading.Event()
+
+    def responder(req: WireRequest) -> Reply:
+        idx = int(req.json()["messages"][-1]["content"].rsplit(" ", 1)[-1])
+        return Reply.json(chat_completion("ok"), gate=held if idx >= 20 else None)
+
+    def _ignore_sigint() -> None:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+    with serve(responder) as srv:
         cfg = _study(tmp_path, srv.base_url, n=200, extra="concurrency: 2\n")
         proc = subprocess.Popen(
             [CLI, "collect", "--config", str(cfg)],
@@ -126,17 +143,35 @@ def test_sigterm_flushes_completed_observations_and_exits_130(tmp_path: Path) ->
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            preexec_fn=_ignore_sigint if sigint_ignored else None,  # noqa: PLW1509 - test-only, single-threaded at fork
         )
-        deadline = time.monotonic() + 30
-        while len(srv.requests) < 20 and time.monotonic() < deadline:
-            time.sleep(0.05)
-        proc.send_signal(signal.SIGTERM)
-        _, err = proc.communicate(timeout=30)
-        answered = len(srv.requests)
-    assert proc.returncode == 130, err[-2000:]
-    lines = [line for p in (tmp_path / "out").glob("obs.*.jsonl") for line in p.read_text(encoding="utf-8").splitlines()]
-    assert answered - 2 <= len(lines) <= answered
-    assert len({json.loads(line)["record_id"] for line in lines}) == len(lines)
+        try:
+            # 20 records are answered; the next 2 are held in flight, so the signal lands mid-run, deterministically.
+            assert _wait_for(lambda: len(srv.requests) == 22), "the CLI never reached the held requests"
+            proc.send_signal(sig)
+            _, err = proc.communicate(timeout=30)
+        finally:
+            held.set()
+            if proc.poll() is None:
+                proc.kill()
+    assert proc.returncode == code, err[-2000:]
+    assert "Interrupted" in err
+    assert sorted(r["record_id"] for r in _rows(tmp_path / "out")) == sorted(f"r{i}" for i in range(20))
+
+
+def test_cli_restores_the_previous_sigterm_handler(tmp_path: Path) -> None:
+    def sentinel(_signum: int, _frame: object) -> None:
+        return None
+
+    previous = signal.signal(signal.SIGTERM, sentinel)
+    try:
+        with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+            cfg = _study(tmp_path, srv.base_url, n=1)
+            result = CliRunner().invoke(app, ["collect", "--config", str(cfg)], env={"BM_TEST_TOKEN": "tok"})
+        assert result.exit_code == 0, result.output
+        assert signal.getsignal(signal.SIGTERM) is sentinel
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 def _rows(out_dir: Path) -> list[dict[str, object]]:

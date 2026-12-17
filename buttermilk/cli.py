@@ -4,10 +4,10 @@
 from __future__ import annotations
 
 import json
-import os
 import signal
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, TypeVar
 
 import anyio
 import typer
@@ -20,12 +20,41 @@ app = typer.Typer(name="buttermilk", no_args_is_help=True, help="Stateless obser
 EXIT_OK = 0
 EXIT_FAILED = 1  # config, secret, schema or sink error: nothing (more) was collected
 EXIT_ERROR_OBSERVATIONS = 2  # the run finished but recorded status="error" observations; re-run to backfill them
-EXIT_INTERRUPTED = 130
+EXIT_INTERRUPTED = 130  # SIGINT (Ctrl-C): 128 + 2
+EXIT_TERMINATED = 143  # SIGTERM (Cloud Run, Kubernetes, `kill`): 128 + 15
+
+_T = TypeVar("_T")
 
 
-def _sigterm_as_sigint(_signum: int, _frame: object) -> None:
-    """Treat SIGTERM (Cloud Run, Kubernetes, `kill`) like Ctrl-C so completed observations are flushed before exit."""
-    os.kill(os.getpid(), signal.SIGINT)
+async def _cancel_on_sigterm(run: Callable[[], Awaitable[_T]]) -> tuple[_T | None, bool]:
+    """Run ``run`` and cancel it on SIGTERM, so the runner's shielded flush persists completed observations.
+
+    Handling SIGTERM directly (rather than re-raising it as SIGINT) keeps it working when SIGINT is inherited as
+    ignored, as it is for `buttermilk collect ... &` in a non-interactive shell script.
+    """
+    result: _T | None = None
+    terminated = False
+    async with anyio.create_task_group() as tg:
+
+        async def _watch() -> None:
+            nonlocal terminated
+            with anyio.open_signal_receiver(signal.SIGTERM) as received:
+                async for _ in received:
+                    terminated = True
+                    tg.cancel_scope.cancel()
+                    return
+
+        tg.start_soon(_watch)
+        result = await run()
+        tg.cancel_scope.cancel()
+    return result, terminated
+
+
+def _describe_failure(exc: BaseException) -> list[str]:
+    """Name every underlying error, unwrapping task-group exception groups that would otherwise hide the cause."""
+    if isinstance(exc, BaseExceptionGroup):
+        return [line for sub in exc.exceptions for line in _describe_failure(sub)]
+    return [f"{type(exc).__name__}: {exc}"]
 
 
 @app.command("collect")
@@ -41,11 +70,13 @@ def collect_cmd(
     """Run or dry-run an observation sweep from buttermilk.yaml.
 
     Exit codes: 0 success; 1 failed before or while collecting (nothing further written);
-    2 finished but some observations have status="error" (re-run to backfill them); 130 interrupted.
+    2 finished but some observations have status="error" (re-run to backfill them);
+    130 interrupted by SIGINT; 143 terminated by SIGTERM (completed observations are flushed in both cases).
     """
-    signal.signal(signal.SIGTERM, _sigterm_as_sigint)
+    previous_sigterm = signal.getsignal(signal.SIGTERM)
     try:
-        result = anyio.run(
+        result, terminated = anyio.run(
+            _cancel_on_sigterm,
             lambda: collect(
                 config,
                 backfill=backfill,
@@ -54,14 +85,20 @@ def collect_cmd(
                 limit=limit,
                 shard_index=shard_index,
                 shard_count=shard_count,
-            )
+            ),
         )
     except KeyboardInterrupt as exc:
-        typer.echo("Interrupted: completed observations were flushed to the sink; re-run to resume.", err=True)
+        typer.echo("Interrupted (SIGINT): completed observations were flushed to the sink; re-run to resume.", err=True)
         raise typer.Exit(code=EXIT_INTERRUPTED) from exc
     except Exception as exc:
-        typer.echo(f"Error: {type(exc).__name__}: {exc}", err=True)
+        for line in _describe_failure(exc):
+            typer.echo(f"Error: {line}", err=True)
         raise typer.Exit(code=EXIT_FAILED) from exc
+    finally:
+        signal.signal(signal.SIGTERM, previous_sigterm)
+    if terminated or result is None:
+        typer.echo("Interrupted (SIGTERM): completed observations were flushed to the sink; re-run to resume.", err=True)
+        raise typer.Exit(code=EXIT_TERMINATED)
 
     typer.echo(
         f"run_id={result.manifest.run_id} dry_run={result.dry_run} "
