@@ -183,9 +183,9 @@ class BackoffConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    initial_delay_s: float = Field(default=1.0, gt=0.0)
+    initial_delay_s: float = Field(default=5.0, gt=0.0)
     max_delay_s: float = Field(default=60.0, gt=0.0)
-    max_attempts: int = Field(default=5, ge=1)
+    max_attempts: int = Field(default=6, ge=1)
     timeout_s: float = Field(default=300.0, gt=0.0)
 
 

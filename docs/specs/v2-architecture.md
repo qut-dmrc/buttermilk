@@ -48,7 +48,7 @@ flowchart LR
 
 ### Out of Scope (Zero-Compatibility Cuts and Deferrals)
 
-- `pydantic-ai-slim` (`TestModel`/`FunctionModel`, `Agent.instrument_all()`, `InstrumentationSettings`), `litellm`, `genai-prices`, `models-dev`, vendor SDK matrices (`google-genai`, `openai.AzureOpenAI`), and `ClientType` routing.
+- `pydantic-ai-slim` (`TestModel`/`FunctionModel`, `Agent.instrument_all()`, `InstrumentationSettings`), `litellm`, `models-dev`, vendor SDK matrices (`google-genai`, `openai.AzureOpenAI`), and `ClientType` routing.
 - All Batch APIs (`BatchProducer`, `batch_index`, `custom_id` batch bijection) -- deferred out of v2.0.
 - Separate `llm`/`cots`/`embedding`/`batch` producer hierarchies, `toxicity/` classifier suite, and `imagegen`.
 - Core `duckdb`, `polars`, `pyarrow`, `DVC`, hardcoded Parquet, and heavy extras (`[ml-heavy]`, `[evals]`, `[vertex]`, `[azure]`, `[duckdb]`, `[polars]`).
@@ -105,7 +105,7 @@ class ObservationSink(Protocol):
 
 ## Verifiable Acceptance Criteria
 
-- **Lean Core Dependency Isolation**: Core v2 `pyproject.toml` excludes `pydantic-ai-slim`, `litellm`, `genai-prices`, `models-dev`, `duckdb`, `polars`, `pyarrow`, `hydra-core`, `omegaconf`, `pyzotero`, `fastapi`, `slack-bolt`, `torch`, `transformers`, and `traceloop-sdk`.
+- **Lean Core Dependency Isolation**: Core v2 `pyproject.toml` excludes `pydantic-ai-slim`, `litellm`, `models-dev`, `duckdb`, `polars`, `pyarrow`, `hydra-core`, `omegaconf`, `pyzotero`, `fastapi`, `slack-bolt`, `torch`, `transformers`, and `traceloop-sdk`.
 - **Dry-Run Pre-Flight**: Running `--dry-run` validates `buttermilk.yaml` (`extra="forbid"`), resolves `${ENV_VAR}` placeholders, strips `reference_fields`, verifies prefix ordering, and exits `0` with zero outbound network calls.
 - **Verbatim `raw_response` Persistence**: Append-only `.jsonl` / `.jsonl.gz` envelopes persist untouched wire JSON `raw_response` (unmodified by optional schema validation or usage/cost surfacing) alongside an immutable `RunManifest` containing zero secret material.
 - **Backfill Idempotency**: Re-running an already-completed sweep executes zero API calls; removing 2 observations or switching 1 to `status="error"` executes only those cells on backfill without mutating existing `.jsonl` / `.jsonl.gz` files.

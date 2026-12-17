@@ -16,6 +16,7 @@ from httpx_retries import Retry, RetryTransport
 
 from buttermilk.adapters.openai import InvalidOutput, OpenAIAdapter, ProviderError, Refusal
 from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
+from buttermilk.cost import ModelPricing, observation_cost
 from buttermilk.schemas import (
     ErrorClass,
     Observation,
@@ -161,6 +162,7 @@ class ObservableWrapper:
         api_key: str | None = None,
         fn: HTTPHandler | None = None,
         redactions: Mapping[str, str] | None = None,
+        pricing: ModelPricing | None = None,
     ) -> None:
         self.endpoint_id = endpoint_id
         self.endpoint_kind = endpoint_kind
@@ -175,6 +177,7 @@ class ObservableWrapper:
         self.adapter = adapter
         self.api_key = api_key
         self.fn = fn
+        self.pricing = pricing
         # label -> secret value, removed from every error_message this wrapper records (raw_response stays untouched).
         self._extra_redactions = dict(redactions or {})
         if api_key:
@@ -292,6 +295,7 @@ class ObservableWrapper:
             raw_response=raw_response,
             parsed_output=parsed_output,
             usage=usage,
+            **(observation_cost(usage, self.pricing) if self.endpoint_kind == "llm" else {}),
             error_class=error.error_class if error else None,
             error_type=error.error_type if error else None,
             error_message=error.error_message if error else None,

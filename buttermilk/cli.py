@@ -103,8 +103,9 @@ def collect_cmd(
     typer.echo(
         f"run_id={result.manifest.run_id} dry_run={result.dry_run} "
         f"pending={result.pending_count} skipped={result.skipped_backfill} "
-        f"ok={result.ok_count} refusal={result.refusal_count} invalid_output={result.invalid_output_count} "
-        f"error={result.error_count} sink={result.sink_uri}"
+        f"ok={result.ok_count} refusal={result.refusal_count} invalid_output={result.invalid_output_count} error={result.error_count} "
+        f"cost_usd={'unknown' if result.cost_usd is None else format(result.cost_usd.normalize(), 'f')} "
+        f"cost_unknown={result.cost_unknown} sink={result.sink_uri}"
     )
     if result.invalid_output_count:
         typer.echo(

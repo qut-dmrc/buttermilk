@@ -42,7 +42,7 @@ Computational HASS research demands strict separation between **reproducible sti
 
 Buttermilk v2.0 drops legacy 0.x subsystems and excludes heavy or redundant stacks:
 
-- `litellm`, `pydantic-ai-slim`, `genai-prices`, `models-dev`, bespoke `ClientType` routing, vendor SDK matrices, and `BatchProducer` / Batch APIs (deferred out of v2.0).
+- `litellm`, `pydantic-ai-slim`, `models-dev`, bespoke `ClientType` routing, vendor SDK matrices, and `BatchProducer` / Batch APIs (deferred out of v2.0).
 - Core `duckdb`, `polars`, `pyarrow`, `DVC`, hardcoded Parquet, and heavy extras (`[ml-heavy]`, `[evals]`, `[vertex]`, `[azure]`, `[duckdb]`, `[polars]`).
 - Built-in `toxicity/` classifiers, `imagegen`, `libs/zotero.py` (`pyzotero`), `selenium`, `gspread`, and `themoviedb`.
 - Continuous daemons (`Consumer` queues, `SessionManager`, `slackbot`, `recoveryrunner`), `frontend/chat` (`automod`), and A2A `Orchestrator`/`HostAgent`/`GroupchatProcessor` pub/sub buses.

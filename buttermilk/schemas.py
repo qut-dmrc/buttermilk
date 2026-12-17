@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from buttermilk.cost import Cost, EndpointPrices, PriceData
+
 SCHEMA_VERSION = "2.1.0"
 SUPPORTED_MAJOR_VERSION = 2
 _SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -281,6 +283,8 @@ class ResolvedEndpoint(BaseModel):
     reference_fields: list[str] = Field(default_factory=list)
     operational_policy: dict[str, Any] = Field(default_factory=dict)
     config_hash: str = Field(min_length=1)
+    # Not part of config_hash: updated prices must never block resume. None when the price library has no price.
+    prices: EndpointPrices | None = None
 
 
 class ProvenanceSnapshot(BaseModel):
@@ -323,6 +327,7 @@ class RunManifest(BaseModel):
     endpoints: dict[str, ResolvedEndpoint]
     request_provenance: dict[str, ProvenanceSnapshot] = Field(default_factory=dict)
     execution_env: ExecutionEnvMetadata
+    prices: PriceData | None = None
 
     @field_validator("schema_version")
     @classmethod
@@ -370,6 +375,9 @@ class Observation(BaseModel):
     parsed_output: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
     error_class: ErrorClass | None = None  # absent on rows written before it existed
+    # LLM rows only (None on http_endpoint rows and rows written before 2.1.0); usage above stays verbatim.
+    tokens: dict[str, Any] | None = None
+    cost: Cost | None = None
     error_type: str | None = None
     error_message: str | None = None
     http_status: int | None = None

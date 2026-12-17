@@ -18,6 +18,7 @@ from buttermilk.config import (
     load_config,
     load_records,
 )
+from buttermilk.cost import Cost, EndpointPrices, PriceData
 from buttermilk.runner import CollectResult, collect
 from buttermilk.schemas import (
     ContentPart,
@@ -45,6 +46,8 @@ __all__ = [
     "CollectResult",
     "ContentPart",
     "CorpusConfig",
+    "Cost",
+    "EndpointPrices",
     "ExecutionEnvMetadata",
     "GenerationParams",
     "LLMEndpoint",
@@ -55,6 +58,7 @@ __all__ = [
     "OpenAIAdapter",
     "OpenRouterProviderConfig",
     "ParsedResponse",
+    "PriceData",
     "ProvenanceSnapshot",
     "Record",
     "RecordHashEntry",
