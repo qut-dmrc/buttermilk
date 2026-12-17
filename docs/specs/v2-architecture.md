@@ -11,7 +11,7 @@ As a political communication researcher sweeping 100,000 parliamentary speeches 
 
 ### Story: Constitutional Feature Extraction
 
-As a legal scholar extracting structured constitutional clauses and rights citations from historical charters and judgments, I want to call an OpenRouter-default OpenAI-compatible `httpx` adapter (`OpenAIAdapter`) with optional JSON-schema validation, persist untouched wire `raw_response` JSON alongside `record_hashes[]` in append-only `.jsonl.gz` files via `fsspec`, and load results into downstream dbt/SQL models via optional `[dlt]`, so that legal analyses cite immutable observations with exact provenance.
+As a legal scholar extracting structured constitutional clauses and rights citations from historical charters and judgments, I want to call an OpenRouter-default OpenAI-compatible `httpx` adapter (`OpenAIAdapter`) with optional JSON-schema validation, persist untouched wire `raw_response` JSON alongside `record_hashes[]` in append-only `.jsonl.gz` files via `fsspec`, and load results into downstream dbt/SQL models, so that legal analyses cite immutable observations with exact provenance.
 
 ### Story: Reference-Labelled Blind Classification
 
@@ -28,14 +28,13 @@ flowchart LR
     Corpus["Study Corpus (file://, s3://, gs://, hf://)"] --> Loader["Input Prep (strips reference_fields pre-call)"]
     Loader --> Runner["Stateless Async/Streaming Runner (buttermilk.collect)"]
     Config["buttermilk.yaml ($schema, extra=forbid) + Env/OIDC"] --> Runner
-    MCP["Optional [mcp] (2026-07-28, e.g., zotero-mcp)"] -. "Tool calls" .-> Runner
     Runner --> Wrapper["Generic httpx ObservableWrapper"]
     Wrapper --> LLM["OpenAIAdapter (OpenRouter default, prefix caching)"]
     Wrapper --> COTS["COTS Moderation & REST/GraphQL APIs"]
     LLM --> Sink["ObservationSink (fsspec JSONL / .jsonl.gz)"]
     COTS --> Sink
     Runner --> OTel["structlog JSON + opentelemetry-api ([otel] OTLP)"]
-    Sink --> Study["Study Repo (optional [dlt], dbt, Validity, IRR, Stats)"]
+    Sink --> Study["Study Repo (dbt, Validity, IRR, Stats)"]
 ```
 
 ### In Scope (Buttermilk v2.0)
@@ -44,9 +43,8 @@ flowchart LR
 - **OpenRouter-Default OpenAI-Compatible LLM Adapter (`OpenAIAdapter`)**: One thin OpenAI-compatible `httpx` adapter defaulting `base_url` to OpenRouter (`https://openrouter.ai/api/v1`, overridable for direct OpenAI-compatible APIs or local `vLLM`/`Ollama`), emitting OpenRouter `provider` and `zdr` routing strictly when `base_url` targets OpenRouter and gating Anthropic `cache_control` breakpoints by model/route capability and token floor. Optional structured JSON-schema validation and usage/cost surfacing never strip or mutate `raw_response`.
 - **Live Async/Streaming First (Batch Deferred)**: v2.0 ships live async/streaming execution and 90% prefix caching; all asynchronous Batch APIs (`BatchProducer`, `batch_index`, `custom_id` batch bijection) are deferred out of v2.0.
 - **Python-First Entrypoint and Single Flat Config**: `buttermilk.collect(...)` paired with one flat `$schema`-validated `buttermilk.yaml` (`extra="forbid"`, `${ENV_VAR}` interpolation, ephemeral env/OIDC secrets, zero disk secret caches).
-- **Universal `fsspec` JSONL Storage & Optional `[dlt]`**: Core writes append-only `.jsonl` / `.jsonl.gz` observation envelopes and immutable `RunManifest` artifacts via `fsspec` (`file://`, `s3://` + `endpoint_url` for AWS S3/Cloudflare R2/B2/MinIO via `[s3]`, `gs://` via `[gcs]`, `az://`, `hf://`). Optional `[dlt]` (`raw_response` typed as `data_type="json"`) supports SQL warehouses and declarative `rest_api` pagination.
+- **Universal `fsspec` JSONL Storage**: Core writes append-only `.jsonl` / `.jsonl.gz` observation envelopes and immutable `RunManifest` artifacts via `fsspec` (`file://`, `s3://` + `endpoint_url` for AWS S3/Cloudflare R2/B2/MinIO via `[s3]`, `gs://` via `[gcs]`, `az://`, `hf://`).
 - **Vendor-Neutral Observability**: Core depends only on `opentelemetry-api` + `structlog` JSON logging (`run_id`, `endpoint`, `record_id`, `record_hashes`), exporting standard OTLP spans to any collector via optional `[otel]` and `OTEL_EXPORTER_OTLP_ENDPOINT`.
-- **External Tools**: Optional `[mcp]` extra for out-of-process MCP (`2026-07-28`) servers (`stdio` or Streamable HTTP).
 
 ### Out of Scope (Zero-Compatibility Cuts and Deferrals)
 
@@ -89,14 +87,14 @@ class ObservationSink(Protocol):
 
 - **Researcher-Explicit Generation Parameters**: Methodology parameters (`temperature`, `max_tokens`, `top_p`, `seed`, prompt template, output schema) MUST be declared explicitly in `buttermilk.collect(...)` or `buttermilk.yaml` before run start and recorded in `RunManifest`. Buttermilk MUST NOT invent hidden generation defaults.
 - **Prompt-Caching Static Prefix Ordering & Wire Gating**: Prompt assembly MUST emit a single leading system block (`[system_prompt, active_criterion_rubric, output_schema]`, placing any shared multi-criterion codebook explicitly in `system_prompt`), pass the criterion label/identifier (never raw file text) to `Observation.criterion`, `RunManifest.request_provenance[*].criterion`, and Jinja2 `{{ criterion }}`, and execute sweeps in **prefix-major scheduler order (`endpoint -> criterion -> prompt -> record -> repeat`)**. Top-level `CollectConfig.provider` defaults are gated off on non-OpenRouter endpoints (`openrouter_provider = None` in `RunManifest`), whereas setting explicit `LLMEndpoint.provider` on a non-OpenRouter `base_url` MUST fail config validation loudly; `OpenAIAdapter` gates Anthropic `cache_control` breakpoints by model/route capability plus token floor so direct OpenAI-compatible or local `vLLM`/`Ollama` servers never reject unknown wire fields.
-- **Operational Concurrency and Backoff Profiles**: Rate-limit `concurrency` (`max_in_flight`) and retry `backoff` (`initial_delay_s`, `max_delay_s`, `max_attempts`) remain configurable operational policy recorded in `RunManifest`.
+- **Operational Concurrency and Backoff Profiles**: Rate-limit `concurrency` (`max_in_flight`) and retry `backoff` (`initial_delay_s`, `max_delay_s`, `max_attempts`, applied by `httpx-retries`) remain configurable operational policy recorded in `RunManifest`.
 
 ## Failure-Prevention Invariants
 
 - **Verbatim `raw_response` and Non-Mutating Validation**: Every `Observation` envelope persists the untouched wire JSON (`raw_response`). Optional structured JSON-schema validation and LLM usage/cost surfacing NEVER strip or mutate `raw_response`.
 - **Blind Reference Isolation**: Input preparation MUST strip configured `reference_fields` prior to call execution and record `record_hashes[]` (SHA-256 of stripped stimulus inputs). Outbound payload assembly MUST fail loudly if any forbidden reference key leaks.
 - **Fail-Loud Errors**: Invalid config (`extra="forbid"`), unresolved `${ENV_VAR}` placeholders, missing secrets, schema mismatches, or sink write failures MUST raise immediately. Per-item API/inference errors MUST be recorded explicitly as `status="error"` observations with diagnostic `error_type` and `error_message` (never coerced to null outputs).
-- **Targeted Backfills Without Cartesian Multiplication**: Re-run planning computes a NULL-safe anti-join over `(record_id, record_hash, endpoint_id, COALESCE(request_hash, ''), model_alias, repeat_idx)` against existing valid (`status="ok"`) observations in the target `.jsonl` / `.jsonl.gz` store. Only missing or failed cells execute.
+- **Targeted Backfills Without Cartesian Multiplication**: Re-run planning computes a NULL-safe anti-join over `(record_id, record_hash, endpoint_id, COALESCE(request_hash, ''), model_alias, repeat_idx)` against existing done observations (`status="ok"`, or a refusal) in the target `.jsonl` / `.jsonl.gz` store. Only missing or failed cells execute.
 - **Dry-Run and Smoke Gates**: Every sweep entrypoint exposes `--dry-run` (validates `buttermilk.yaml`, `${ENV_VAR}` resolution, `reference_fields` stripping, prefix ordering, and backfill count with zero network calls) and `--smoke N` (executes `N` records end-to-end and verifies `Observation` + `RunManifest` persistence before full submission).
 - **Versioned Observation Envelopes**: Every `Observation` and `RunManifest` carries explicit SemVer `schema_version`. Sinks validate schema conformance before writing and refuse unversioned payloads or incompatible major versions.
 
@@ -107,7 +105,7 @@ class ObservationSink(Protocol):
 
 ## Verifiable Acceptance Criteria
 
-- **Lean Core Dependency Isolation**: Core v2 `pyproject.toml` excludes `pydantic-ai-slim`, `litellm`, `models-dev`, `duckdb`, `polars`, `pyarrow`, `dlt`, `hydra-core`, `omegaconf`, `pyzotero`, `fastapi`, `slack-bolt`, `torch`, `transformers`, and `traceloop-sdk`.
+- **Lean Core Dependency Isolation**: Core v2 `pyproject.toml` excludes `pydantic-ai-slim`, `litellm`, `models-dev`, `duckdb`, `polars`, `pyarrow`, `hydra-core`, `omegaconf`, `pyzotero`, `fastapi`, `slack-bolt`, `torch`, `transformers`, and `traceloop-sdk`.
 - **Dry-Run Pre-Flight**: Running `--dry-run` validates `buttermilk.yaml` (`extra="forbid"`), resolves `${ENV_VAR}` placeholders, strips `reference_fields`, verifies prefix ordering, and exits `0` with zero outbound network calls.
 - **Verbatim `raw_response` Persistence**: Append-only `.jsonl` / `.jsonl.gz` envelopes persist untouched wire JSON `raw_response` (unmodified by optional schema validation or usage/cost surfacing) alongside an immutable `RunManifest` containing zero secret material.
 - **Backfill Idempotency**: Re-running an already-completed sweep executes zero API calls; removing 2 observations or switching 1 to `status="error"` executes only those cells on backfill without mutating existing `.jsonl` / `.jsonl.gz` files.

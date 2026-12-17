@@ -250,6 +250,17 @@ async def test_content_filter_block_without_usage_has_unknown_cost(tmp_path: Pat
     assert (res.cost_usd, res.cost_unknown) == (None, 1)  # every cost unknown: the total is unknown, not 0
 
 
+@pytest.mark.parametrize("signal", [{"finish_reason": "content_filter", "content": None}, {"content": None, "refusal": "I can't help with that."}])
+async def test_refusal_with_usage_is_still_costed(tmp_path: Path, price_feed: list[str], signal: dict[str, Any]) -> None:
+    usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
+    res, (obs,) = await _run(tmp_path, _replies(_completion(usage, model="model-b", **signal)), _endpoint(model="model-b"))
+    assert (obs.status, obs.error_class) == ("error", "refusal")
+    assert obs.tokens == {"input_tokens": 1000, "output_tokens": 100, "total_tokens": 1100}
+    assert obs.cost is not None
+    assert obs.cost.total_usd == Decimal("0.00013")  # billed, so priced
+    assert (res.cost_usd, res.cost_unknown) == (Decimal("0.00013"), 0)
+
+
 async def test_truncated_and_failed_structured_output_are_still_costed(tmp_path: Path, price_feed: list[str]) -> None:
     usage = {"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100}
     truncated = _completion(usage, model="model-b", finish_reason="length", content='{"label": "unfinish')

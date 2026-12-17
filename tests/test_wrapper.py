@@ -12,7 +12,7 @@ import pytest
 from buttermilk.adapters.openai import OpenAIAdapter
 from buttermilk.config import BackoffConfig, GenerationParams, LLMEndpoint
 from buttermilk.schemas import ExecutionEnvMetadata, Record, ResolvedEndpoint, RunManifest
-from buttermilk.wrapper import ObservableWrapper, http_endpoint
+from buttermilk.wrapper import ObservableWrapper, build_http_client, http_endpoint
 
 pytestmark = pytest.mark.anyio
 
@@ -83,10 +83,7 @@ async def test_wrapper_llm_retries_and_preserves_http_status_error_raw_response(
     )
     rec = Record(record_id="r1", content="Hello")
 
-    async def no_sleep(_: float) -> None:
-        return None
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with build_http_client(headers={}, policy=ep.backoff, concurrency=1, transport=httpx.MockTransport(handler)) as client:
         obs = await wrapper.call(
             rec,
             _manifest(),
@@ -96,10 +93,10 @@ async def test_wrapper_llm_retries_and_preserves_http_status_error_raw_response(
             prompt_template="{{ content }}",
             output_schema={"type": "object", "properties": {"score": {"type": "integer"}}, "required": ["score"]},
             request_hash="a" * 64,
-            sleep_fn=no_sleep,
         )
 
     assert obs.status == "ok"
+    assert attempts == 2
     assert obs.attempt == 2
     assert obs.parsed_output == {"score": 1}
     assert obs.raw_response == {
@@ -139,7 +136,7 @@ async def test_http_endpoint_captures_error_payload_and_env_headers(monkeypatch:
         obs = await ep.call(rec, _manifest(), client=client)
 
     assert obs.status == "error"
-    assert obs.error_type == "HTTPStatusError"
+    assert (obs.error_class, obs.error_type, obs.http_status, obs.error_message) == ("http", "400", 400, "bad_request")
     assert obs.raw_response == {"error": "bad_request", "detail": "synthetic failure"}
     assert obs.request_hash is None
     assert obs.criterion is None

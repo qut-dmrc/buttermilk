@@ -6,7 +6,7 @@ Test real internal wrapper, config, hashing, manifest, and JSONL sink logic dire
 
 - **Allowed mocks/fakes**:
   - `httpx.MockTransport` for deterministic HTTP, OpenRouter/OpenAI-compatible LLM, COTS API, and REST/GraphQL response testing.
-  - System-boundary fakes for `fsspec` filesystems (`tmp_path` or in-memory FS), OIDC/environment lookups (`monkeypatch`), subprocess/MCP transport (`[mcp]`), OTLP exporters (`[otel]`), and clock/timestamps.
+  - System-boundary fakes for `fsspec` filesystems (`tmp_path` or in-memory FS), OIDC/environment lookups (`monkeypatch`), subprocesses, OTLP exporters (`[otel]`), and clock/timestamps.
 - **Disallowed**:
   - Live API or live database calls in standard unit/PR test suites.
   - `pydantic_ai` `TestModel`/`FunctionModel`, legacy 0.x real-infrastructure fixtures (`real_bm`, `real_conf`), or Zotero test workarounds (`ZOTERO_LIBRARY_ID`).

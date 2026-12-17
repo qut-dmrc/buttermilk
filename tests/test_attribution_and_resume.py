@@ -128,7 +128,7 @@ async def test_high_concurrency_shuffled_latency_exactly_one_correct_observation
     assert len({o.observation_id for o in stored}) == cells
     assert {o.repeat_idx for o in stored} == {0, 1, 2}
     assert all((o.status == "error") == (o.record_id in failing) for o in stored)
-    assert all(o.error_type == "HTTPStatusError" and o.raw_response["error"]["seen"]["rid"] == o.record_id for o in stored if o.status == "error")  # type: ignore[index]
+    assert all(o.error_class == "http" and o.raw_response["error"]["seen"]["rid"] == o.record_id for o in stored if o.status == "error")  # type: ignore[index]
     _check_attribution(stored)
 
     # Backfill re-runs exactly the failed cells once they succeed, and nothing else (same server, now healthy).

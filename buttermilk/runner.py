@@ -28,7 +28,6 @@ from buttermilk.config import (
     CorpusConfig,
     GenerationParams,
     LLMEndpoint,
-    MCPServerConfig,
     OpenRouterProviderConfig,
     SinkConfig,
     assemble_system_block,
@@ -79,6 +78,8 @@ class CollectResult(BaseModel):
     observations_written: int = 0
     skipped_backfill: int = 0
     ok_count: int = 0
+    # Refused or content-filtered cells: status="error" but done (Observation.is_done), so not in error_count.
+    refusal_count: int = 0
     error_count: int = 0
     dry_run: bool = False
     pending_count: int = 0
@@ -89,12 +90,14 @@ class CollectResult(BaseModel):
     _sink: ObservationSink | None = PrivateAttr(default=None)
 
     def read_observations(self, all_existing: bool = False) -> list[Observation]:
-        """Return status='ok' observations from this run or across the full sink."""
+        """Return the done observations (Observation.is_done: ok rows and refusals) from this run or the full sink.
+
+        A refusal is data: the platform's answer to the request. Filter on ``status == "ok"`` for answers only.
+        """
         if self._sink is None:
             return []
-        if all_existing:
-            return self._sink.read_observations_sync(status="ok")
-        return self._sink.read_observations_sync(status="ok", run_id=self.manifest.run_id)
+        rows = self._sink.read_observations_sync() if all_existing else self._sink.read_observations_sync(run_id=self.manifest.run_id)
+        return [obs for obs in rows if obs.is_done]
 
     def bind_sink(self, sink: ObservationSink) -> CollectResult:
         """Attach runtime ObservationSink handle without altering model fields."""
@@ -142,7 +145,6 @@ class _ActiveSettings:
     backoff: BackoffConfig
     llm_endpoints: list[LLMEndpoint]
     custom_wrappers: list[ObservableWrapper]
-    mcp_servers: dict[str, MCPServerConfig]
     base_dir: Path
 
 
@@ -236,9 +238,6 @@ def _merge_active_settings(
         resolved_c = resolve_env_placeholders(raw_corpus)
         resolved_corpus = CorpusConfig.model_validate(resolved_c) if isinstance(resolved_c, dict) else str(resolved_c)
 
-    resolved_mcp = {
-        name: MCPServerConfig.model_validate(resolve_env_placeholders(mcp_cfg.model_dump())) for name, mcp_cfg in validated.mcp_servers.items()
-    }
     # Resolve ${VAR} everywhere except the secret-bearing fields, which stay as templates: base_url, api_key and
     # headers are resolved only in memory when the request is built, and the manifest and config_hash record the
     # templates, so a token never reaches an output and rotating it does not look like a config change.
@@ -271,7 +270,6 @@ def _merge_active_settings(
         backoff=validated.backoff,
         llm_endpoints=resolved_llm_eps,
         custom_wrappers=custom_wrappers,
-        mcp_servers=resolved_mcp,
         base_dir=base_dir,
     )
 
@@ -556,6 +554,7 @@ class _StreamingObservationWriter:
         self.uris: list[str] = []
         self.written = 0
         self.ok_count = 0
+        self.refusal_count = 0
         self.error_count = 0
         self.cost_usd = Decimal(0)
         self.cost_known = 0
@@ -596,7 +595,8 @@ class _StreamingObservationWriter:
             self.uris.append(uri)
             self.written += len(batch)
             self.ok_count += sum(1 for o in batch if o.status == "ok")
-            self.error_count += sum(1 for o in batch if o.status == "error")
+            self.refusal_count += sum(1 for o in batch if o.status == "error" and o.is_done)
+            self.error_count += sum(1 for o in batch if not o.is_done)
             for o in batch:
                 if o.cost is not None and o.cost.total_usd is None:
                     self.cost_unknown += 1
@@ -636,7 +636,7 @@ def _done_keys_under_current_config(
         prior_ep = prior_manifest.endpoints.get(obs.endpoint_id)
         if prior_ep is not None and prior_ep.config_hash == current[obs.endpoint_id].config_hash:
             started.add(obs.endpoint_id)
-            if obs.status == "ok":
+            if obs.is_done:
                 done.add(obs.backfill_key)
         elif obs.backfill_key in planned_keys:
             stale.setdefault(obs.endpoint_id, set()).add(prior_manifest.run_id)
@@ -721,7 +721,6 @@ async def collect(
     repeats: int | None = None,
     concurrency: int | None = None,
     backoff: BackoffConfig | None = None,
-    mcp_servers: dict[str, MCPServerConfig] | None = None,
     backfill: bool = True,
     dry_run: bool = False,
     smoke: int | None = None,
@@ -745,7 +744,6 @@ async def collect(
         "repeats": repeats,
         "concurrency": concurrency,
         "backoff": backoff,
-        "mcp_servers": mcp_servers,
     }
     settings = _merge_active_settings(
         config,
@@ -753,12 +751,6 @@ async def collect(
         endpoints=endpoints,
         has_records=records is not None,
     )
-    if settings.mcp_servers:
-        msg = (
-            f"mcp_servers {sorted(settings.mcp_servers)} are validated but not used by collect(): buttermilk v2.0 has no MCP "
-            "integration in the collection loop. Use the [mcp] client in your corpus-preparation step and remove mcp_servers here."
-        )
-        raise NotImplementedError(msg)
     loaded_records = _load_active_records(
         settings,
         records=records,
@@ -857,7 +849,9 @@ async def collect(
     if smoke is not None:
         await _verify_smoke_persistence(sink_obj, manifest, expected=writer.written)
 
-    logger.info("collect_finished", written=writer.written, ok=writer.ok_count, error=writer.error_count, parts=len(writer.uris))
+    logger.info(
+        "collect_finished", written=writer.written, ok=writer.ok_count, refusal=writer.refusal_count, error=writer.error_count, parts=len(writer.uris)
+    )
     return CollectResult(
         manifest=manifest,
         sink_uri=sink_obj.uri,
@@ -865,6 +859,7 @@ async def collect(
         observations_written=writer.written,
         skipped_backfill=skipped,
         ok_count=writer.ok_count,
+        refusal_count=writer.refusal_count,
         error_count=writer.error_count,
         dry_run=False,
         pending_count=len(todo),

@@ -21,7 +21,7 @@ _SMOKE = """
 import importlib.util, json, sys
 import anyio, buttermilk
 from buttermilk import LLMEndpoint, GenerationParams, Record
-for extra in ("s3fs", "gcsfs", "dlt", "mcp", "opentelemetry.sdk"):
+for extra in ("s3fs", "gcsfs", "opentelemetry.sdk"):
     assert importlib.util.find_spec(extra) is None, f"{extra} must not be installed without its extra"
 ep = LLMEndpoint(id="a", model="vendor/a", base_url=sys.argv[1], params=GenerationParams(temperature=0.0, max_tokens=4))
 res = anyio.run(lambda: buttermilk.collect(records=[Record(record_id="r", content="hi")], endpoints=[ep], sink=sys.argv[2]))

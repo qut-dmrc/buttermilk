@@ -79,7 +79,8 @@ async def test_chat_url_posts_to_the_exact_url_and_is_recorded(tmp_path: Path, m
 
 async def test_chat_url_errors_are_redacted_and_rotation_keeps_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     sink = tmp_path / "o.jsonl"
-    with serve(lambda _: Reply.json({"error": "no"}, status=403)) as srv:
+    # The platform's message echoes the path, so the resolved token reaches error_message and must be redacted.
+    with serve(lambda req: Reply.json({"error": f"no route {req.path}"}, status=403)) as srv:
         ep = LLMEndpoint(id="m", model="m", chat_url=srv.base_url + "/x/${BM_TOKEN}:rawPredict", params=_params(), backoff=BACKOFF)
         monkeypatch.setenv("BM_TOKEN", "SECRET-AAAA")
         first = await buttermilk.collect(records=RECORDS, endpoints=[ep], sink=sink)
@@ -87,7 +88,7 @@ async def test_chat_url_errors_are_redacted_and_rotation_keeps_identity(tmp_path
         again = await buttermilk.collect(records=RECORDS, endpoints=[ep], sink=sink, dry_run=True)
     (obs,) = buttermilk.ObservationSink(sink).read_observations_sync()
     assert "SECRET" not in (obs.error_message or "")
-    assert "${BM_TOKEN}" in (obs.error_message or "")
+    assert obs.error_message == "no route /x/${BM_TOKEN}:rawPredict"
     assert first.manifest.endpoints["m"].config_hash == again.manifest.endpoints["m"].config_hash
 
 
