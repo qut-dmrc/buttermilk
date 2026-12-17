@@ -204,8 +204,9 @@ async def test_missing_choices_with_http_200_is_an_error_observation(tmp_path: P
         chat_completion(None, finish_reason="length"),
         chat_completion("trunc", finish_reason="length"),
         chat_completion(None, refusal="I can't help with that."),
+        {"id": "x", "model": "m", "choices": [{"index": 0, "finish_reason": "length", "logprobs": None}], "usage": {"completion_tokens": 20}},
     ],
-    ids=["empty", "length-no-content", "length-partial", "refusal"],
+    ids=["empty", "length-no-content", "length-partial", "refusal", "length-no-message-object"],
 )
 async def test_unstructured_edge_completions_are_ok_and_verbatim(tmp_path: Path, body: dict[str, Any]) -> None:
     """Empty, truncated and refused completions are real model behaviour: recorded as ok, verbatim, for the study to judge."""

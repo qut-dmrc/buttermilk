@@ -88,10 +88,13 @@ def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
         msg = f"Provider returned an error in choices[0] with a 2xx status: {detail}"
         raise ProviderError(msg)
     message = first.get("message")
-    if not isinstance(message, dict):
-        msg = "Response JSON choices[0] is missing 'message'"
-        raise ProviderError(msg)
-    return message
+    if isinstance(message, dict):
+        return message
+    if message is None and first.get("finish_reason"):
+        # e.g. a reasoning model that spent max_tokens before emitting any message: a real, empty completion.
+        return {}
+    msg = "Response JSON choices[0] has neither a 'message' object nor a finish_reason"
+    raise ProviderError(msg)
 
 
 def _extract_assistant_text(raw_response: dict[str, Any]) -> str:
