@@ -163,6 +163,13 @@ def normalize_base_url(base_url: str) -> str:
     return urlunsplit(parts._replace(path=parts.path.rstrip("/")))
 
 
+def require_openrouter_for_provider(endpoint: LLMEndpoint, resolved_url: str) -> None:
+    """OpenRouter ``provider`` routing only means something on openrouter.ai; refuse it elsewhere (names the template)."""
+    if endpoint.provider is not None and not is_openrouter_url(resolved_url):
+        msg = f"Endpoint {endpoint.id!r} sets OpenRouter 'provider' on non-OpenRouter URL {endpoint.target_url_template!r}"
+        raise ValueError(msg)
+
+
 def require_usable_base_url(resolved: str, *, template: str, endpoint_id: str, field: str = "base_url") -> None:
     """Check a resolved base_url or chat_url at setup, naming only the unresolved template in the error."""
     parts = urlsplit(resolved)
@@ -173,6 +180,8 @@ def require_usable_base_url(resolved: str, *, template: str, endpoint_id: str, f
         problems.append("host is missing")
     if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in resolved):
         problems.append("contains whitespace or control characters")
+    if "#" in resolved:
+        problems.append("contains a '#fragment', which would never be sent")
     if problems:
         msg = f"Endpoint {endpoint_id!r} {field} {template!r} is not usable once resolved: {'; '.join(problems)}"
         raise ValueError(msg)
@@ -272,16 +281,15 @@ class LLMEndpoint(BaseModel):
     @model_validator(mode="after")
     def _validate_openrouter_provider_and_env(self) -> LLMEndpoint:
         if self.chat_url is not None:
-            # base_url always has a value (the OpenRouter default), so "set" means "not the default".
-            if self.base_url != OPENROUTER_BASE_URL:
+            if "base_url" in self.model_fields_set:
                 msg = f"Endpoint {self.id!r}: chat_url and base_url are mutually exclusive; set one"
                 raise ValueError(msg)
             if "#" in self.chat_url:
                 msg = f"Endpoint {self.id!r} chat_url {self.chat_url!r} must not contain a '#fragment'"
                 raise ValueError(msg)
-        if self.provider is not None and not is_openrouter_url(self.target_url_template):
-            msg = f"Endpoint {self.id!r} sets OpenRouter 'provider' on non-OpenRouter URL {self.target_url_template!r}"
-            raise ValueError(msg)
+        # A URL built from ${VAR} placeholders is checked once resolved, at setup (require_openrouter_for_provider).
+        if not _DOLLAR_TOKEN_RE.search(self.target_url_template):
+            require_openrouter_for_provider(self, self.target_url_template)
         validate_env_syntax(self.base_url)
         validate_env_syntax(self.chat_url)
         validate_env_syntax(self.api_key)
@@ -405,7 +413,7 @@ def resolve_endpoint_api_key(endpoint: LLMEndpoint, *, env: Mapping[str, str] | 
 def resolve_config_env(config: CollectConfig, *, env: Mapping[str, str] | None = None) -> CollectConfig:
     """Return a copy of CollectConfig with all ${ENV_VAR} placeholders resolved strictly in memory."""
     environ = env if env is not None else os.environ
-    raw = config.model_dump(mode="python")
+    raw = config.model_dump(mode="python", exclude_unset=True)  # keep which fields the user set (chat_url vs base_url)
     resolved = resolve_env_placeholders(raw, env=environ)
     return CollectConfig.model_validate(resolved)
 

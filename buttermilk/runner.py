@@ -34,6 +34,7 @@ from buttermilk.config import (
     load_raw_config,
     load_records,
     placeholder_values,
+    require_openrouter_for_provider,
     require_unique_record_ids,
     require_usable_base_url,
     resolve_criterion,
@@ -167,7 +168,8 @@ def _load_base_raw_config(config: str | Path | CollectConfig | None) -> tuple[di
         cfg_path = Path(config)
         return load_raw_config(cfg_path), cfg_path.parent
     if isinstance(config, CollectConfig):
-        return config.model_dump(mode="python"), Path.cwd()
+        # exclude_unset keeps which fields the user set (e.g. chat_url without base_url) across re-validation.
+        return config.model_dump(mode="python", exclude_unset=True), Path.cwd()
     return {}, Path.cwd()
 
 
@@ -240,7 +242,7 @@ def _merge_active_settings(
         LLMEndpoint.model_validate(
             {
                 **resolve_env_placeholders({k: v for k, v in ep.model_dump().items() if k not in secret_fields}),
-                **{k: getattr(ep, k) for k in secret_fields},
+                **{k: getattr(ep, k) for k in secret_fields if k in ep.model_fields_set},
             }
         )
         for ep in final_llm_eps
@@ -340,6 +342,7 @@ def _plan_cells(
             require_usable_base_url(resolved_chat_url, template=ep.target_url_template, endpoint_id=ep.id, field="chat_url")
         else:
             require_usable_base_url(resolved_base_url, template=ep.base_url, endpoint_id=ep.id)
+        require_openrouter_for_provider(ep, resolved_chat_url or resolved_base_url)
         on_openrouter = is_openrouter_url(resolved_chat_url or resolved_base_url)
         effective_provider = (ep.provider if ep.provider is not None else settings.provider) if on_openrouter else None
 

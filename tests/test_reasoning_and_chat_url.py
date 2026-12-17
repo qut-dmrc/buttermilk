@@ -151,3 +151,51 @@ async def test_http_endpoint_manifests_have_no_chat_url(tmp_path: Path) -> None:
 
     res = await buttermilk.collect(records=RECORDS, endpoints=[buttermilk.http_endpoint(fn)], sink=tmp_path / "o.jsonl")
     assert res.manifest.endpoints["fn"].chat_url is None
+
+
+def test_chat_url_with_an_explicit_base_url_is_refused_even_if_it_equals_the_default() -> None:
+    with pytest.raises(ValidationError, match="mutually exclusive"):
+        LLMEndpoint(id="m", model="m", base_url="https://openrouter.ai/api/v1", chat_url="http://a/chat", params=_params())
+
+
+async def test_chat_url_endpoint_survives_config_round_trips(tmp_path: Path) -> None:
+    """The exclusivity check uses fields the user set, so re-validating a dumped config must not trip it."""
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        cfg = CollectConfig.model_validate(
+            {
+                "corpus": "c.jsonl",
+                "sink": str(tmp_path / "o.jsonl"),
+                "endpoints": [{"id": "m", "model": "m", "chat_url": srv.base_url + "/chat", "params": {"temperature": 0, "max_tokens": 4}}],
+            }
+        )
+        from_instance = await buttermilk.collect(cfg, records=RECORDS, dry_run=True)
+        yaml_path = tmp_path / "buttermilk.yaml"
+        yaml_path.write_text(
+            f'corpus: c.jsonl\nsink: o.jsonl\nparams: {{temperature: 0, max_tokens: 4}}\nendpoints:\n  - {{id: m, model: m, chat_url: "{srv.base_url}/chat"}}\n',
+            encoding="utf-8",
+        )
+        from_yaml = await buttermilk.collect(yaml_path, records=RECORDS, dry_run=True)
+        assert buttermilk.load_config(yaml_path).endpoints[0].chat_url == srv.base_url + "/chat"
+    assert from_instance.manifest.endpoints["m"].chat_url == from_yaml.manifest.endpoints["m"].chat_url == srv.base_url + "/chat"
+
+
+async def test_openrouter_provider_check_uses_the_resolved_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-0000")
+    monkeypatch.setenv("BM_CHAT_URL", "https://openrouter.ai/api/v1/chat/completions")
+    routed = LLMEndpoint(id="m", model="m", chat_url="${BM_CHAT_URL}", provider=buttermilk.OpenRouterProviderConfig(zdr=True), params=_params())
+    res = await buttermilk.collect(records=RECORDS, endpoints=[routed], sink=tmp_path / "o.jsonl", dry_run=True)
+    assert res.manifest.endpoints["m"].openrouter_provider == {"zdr": True}
+
+    monkeypatch.setenv("BM_CHAT_URL", "https://SECRET-host.example/chat")
+    with pytest.raises(ValueError, match=r"OpenRouter 'provider'.*\$\{BM_CHAT_URL\}") as info:
+        await buttermilk.collect(records=RECORDS, endpoints=[routed], sink=tmp_path / "o.jsonl", dry_run=True)
+    assert "SECRET" not in str(info.value)
+
+
+@pytest.mark.parametrize("field", ["chat_url", "base_url"])
+async def test_fragment_in_a_resolved_url_fails_at_setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str) -> None:
+    monkeypatch.setenv("BM_URL", "http://127.0.0.1:9/v1#SECRET-frag")
+    ep = LLMEndpoint(id="m", model="m", params=_params(), **{field: "${BM_URL}"})
+    with pytest.raises(ValueError, match="fragment") as info:
+        await buttermilk.collect(records=RECORDS, endpoints=[ep], sink=tmp_path / "o.jsonl", dry_run=True)
+    assert "SECRET" not in str(info.value)
