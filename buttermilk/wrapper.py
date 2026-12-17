@@ -104,7 +104,9 @@ def _classify_2xx(cause: Exception) -> ErrorInfo:
         return ErrorInfo("refusal", cause.signal, str(cause), None)
     if isinstance(cause, InvalidOutput):  # a chat completion arrived; its content is the model's (unusable) answer
         return ErrorInfo("invalid_output", type(cause.cause).__name__, str(cause), None)
-    return ErrorInfo("invalid_response", type(cause).__name__, str(cause), None)
+    if isinstance(cause, (ValueError, TypeError)):  # the body is not JSON, not an object, or not a chat completion
+        return ErrorInfo("invalid_response", type(cause).__name__, str(cause), None)
+    return ErrorInfo("other", type(cause).__name__, str(cause), None)
 
 
 def classify_error(exc: Exception) -> ErrorInfo:

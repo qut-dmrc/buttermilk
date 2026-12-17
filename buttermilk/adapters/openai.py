@@ -125,6 +125,8 @@ def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(message, dict):
         msg = "Response JSON choices[0] has neither a 'message' object nor a finish_reason"
         raise ValueError(msg)
+    if first.get("finish_reason") == "error":  # the platform says generation failed: not an answer, so retried
+        raise ProviderError(_platform_fields(first, message))
     refusal = message.get("refusal")
     if first.get("finish_reason") == "content_filter" or (isinstance(refusal, str) and refusal.strip()):
         signal = "content_filter" if first.get("finish_reason") == "content_filter" else "refusal"
@@ -141,6 +143,19 @@ def _assistant_text(message: dict[str, Any]) -> str:
         return "".join(parts)
     msg = "Assistant message has no text content"
     raise ValueError(msg)
+
+
+def _structured_output(choice: dict[str, Any], message: dict[str, Any], output_schema: dict[str, Any]) -> dict[str, Any]:
+    """Decode and validate the answer; only a missing, undecodable or schema-failing answer is InvalidOutput."""
+    try:
+        candidate = json.loads(_assistant_text(message))
+        if not isinstance(candidate, dict):
+            msg = "Structured response must decode to a JSON object"
+            raise ValueError(msg)
+        jsonschema.validators.validator_for(output_schema)(output_schema).validate(candidate)
+    except (ValueError, jsonschema.ValidationError) as exc:  # json.JSONDecodeError is a ValueError
+        raise InvalidOutput(exc, _platform_fields(choice, message)) from exc
+    return candidate
 
 
 class OpenAIAdapter:
@@ -276,15 +291,7 @@ class OpenAIAdapter:
 
         parsed_output: dict[str, Any] | None = None
         if output_schema is not None:
-            try:
-                candidate = json.loads(_assistant_text(message))
-                if not isinstance(candidate, dict):
-                    msg = "Structured response must decode to a JSON object"
-                    raise ValueError(msg)
-                jsonschema.validate(instance=candidate, schema=output_schema)
-            except Exception as exc:
-                raise InvalidOutput(exc, _platform_fields(raw_response["choices"][0], message)) from exc
-            parsed_output = candidate
+            parsed_output = _structured_output(raw_response["choices"][0], message, output_schema)
 
         return ParsedResponse(
             parsed_output=parsed_output,

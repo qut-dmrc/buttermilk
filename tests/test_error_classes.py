@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import jsonschema
 import pytest
 from typer.testing import CliRunner
 
@@ -379,3 +380,45 @@ async def test_read_observations_returns_refusals_with_ok_rows(tmp_path: Path) -
 
 def test_observations_and_manifests_are_schema_2_1_0() -> None:
     assert SCHEMA_VERSION == "2.1.0"
+
+
+@pytest.mark.parametrize("structured", [False, True], ids=["text", "output_schema"])
+@pytest.mark.parametrize("content", ['{"label": "x"}', None], ids=["with-content", "no-content"])
+async def test_finish_reason_error_is_a_provider_error_and_retried(tmp_path: Path, structured: bool, content: str | None) -> None:
+    """finish_reason "error" is the platform saying generation failed: not an answer, whatever the content."""
+    body = chat_completion(content, finish_reason="error")
+    with serve(lambda _: Reply.json(body)) as srv:
+        obs = await _one(tmp_path, _ep(srv.base_url), output_schema=SCHEMA if structured else None)
+        again = await buttermilk.collect(
+            records=[Record(record_id="a", content="x")],
+            endpoints=[_ep(srv.base_url)],
+            sink=tmp_path / "o.jsonl",
+            output_schema=SCHEMA if structured else None,
+        )
+        assert (len(srv.requests), again.skipped_backfill) == (2, 0)  # retried on resume
+    assert (obs.status, obs.error_class, obs.is_done) == ("error", "provider", False)
+    assert 'finish_reason="error"' in (obs.error_message or "")
+    assert obs.raw_response == body
+
+
+@pytest.mark.parametrize("dry_run", [False, True], ids=["run", "dry-run"])
+async def test_a_broken_output_schema_fails_at_setup_before_any_call(tmp_path: Path, dry_run: bool) -> None:
+    with serve(lambda _: Reply.json(chat_completion('{"label": "x"}'))) as srv:
+        with pytest.raises(jsonschema.SchemaError, match="nonsense"):
+            await buttermilk.collect(
+                records=[Record(record_id="a", content="x")],
+                endpoints=[_ep(srv.base_url)],
+                sink=tmp_path / "o.jsonl",
+                output_schema={"type": "nonsense"},
+                dry_run=dry_run,
+            )
+        assert srv.requests == []
+    assert not list(tmp_path.glob("o*.jsonl"))
+
+
+async def test_a_schema_that_cannot_be_applied_is_not_counted_as_the_models_answer(tmp_path: Path) -> None:
+    """Only a missing, undecodable or schema-failing answer is invalid_output; a schema problem is not an answer."""
+    unresolvable = {"$ref": "urn:missing"}  # passes check_schema, fails when applied
+    with serve(lambda _: Reply.json(chat_completion('{"label": "x"}'))) as srv:
+        obs = await _one(tmp_path, _ep(srv.base_url), output_schema=unresolvable)
+    assert (obs.status, obs.error_class, obs.is_done) == ("error", "other", False)
