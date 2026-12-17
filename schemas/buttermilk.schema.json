@@ -74,8 +74,8 @@
       "type": "object"
     },
     "GenerationParams": {
-      "additionalProperties": false,
-      "description": "Explicit researcher-declared LLM generation parameters.",
+      "additionalProperties": true,
+      "description": "Explicit researcher-declared LLM generation parameters.\n\nAny key beyond the named fields is sent in the request body exactly as written (nested values included), and is\nrecorded in the manifest and config_hash. Keys buttermilk sets itself (model, messages, response_format, stream) are\nrefused.",
       "properties": {
         "temperature": {
           "maximum": 2.0,
@@ -134,6 +134,16 @@
           ],
           "default": null,
           "title": "Reasoning Effort"
+        }
+      },
+      "propertyNames": {
+        "not": {
+          "enum": [
+            "messages",
+            "model",
+            "response_format",
+            "stream"
+          ]
         }
       },
       "required": [

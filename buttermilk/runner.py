@@ -21,7 +21,7 @@ import httpx
 from genai_prices.data_snapshot import DataSnapshot
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
-from buttermilk.adapters.openai import OpenAIAdapter
+from buttermilk.adapters.openai import OpenAIAdapter, with_default_safety_settings
 from buttermilk.config import (
     BackoffConfig,
     CollectConfig,
@@ -47,6 +47,7 @@ from buttermilk.config import (
 from buttermilk.cost import load_price_data, resolve_pricing
 from buttermilk.schemas import (
     SCHEMA_VERSION,
+    ContentFilterSettingSent,
     ExecutionEnvMetadata,
     Observation,
     ObservationKey,
@@ -351,6 +352,8 @@ def _plan_cells(
         else:
             require_usable_base_url(resolved_base_url, template=ep.base_url, endpoint_id=ep.id)
         on_openrouter = is_openrouter_url(resolved_chat_url or resolved_base_url)
+        # Resolved before the manifest and config_hash, which record what is actually sent.
+        ep_params, filter_sent = with_default_safety_settings(ep_params, url=resolved_chat_url or resolved_base_url, model=ep.model)
         effective_provider = (ep.provider if ep.provider is not None else settings.provider) if on_openrouter else None
 
         api_key = resolve_endpoint_api_key(ep)
@@ -400,7 +403,8 @@ def _plan_cells(
             chat_url=ep.chat_url,
             model_or_path=ep.model,
             openrouter_provider=effective_provider.model_dump(exclude_none=True) if effective_provider else None,
-            explicit_generation_params=ep_params.model_dump(exclude_none=True),
+            explicit_generation_params=ep_params.request_options(),
+            content_filter_setting_sent=ContentFilterSettingSent.model_validate(filter_sent) if filter_sent else None,
             reference_fields=list(settings.reference_fields),
             operational_policy={
                 "repeats": ep_repeats,
@@ -415,8 +419,9 @@ def _plan_cells(
                     # Templates, not resolved values: secrets stay out, and rotating a token keeps the identity.
                     "base_url": None if ep.chat_url is not None else ep.base_url,
                     **({"chat_url": ep.chat_url} if ep.chat_url is not None else {}),
-                    # exclude_none: a newly added optional parameter that is unset does not change existing hashes.
-                    "params": ep_params.model_dump(exclude_none=True),
+                    # Unset named fields are left out, so a newly added optional parameter does not change existing hashes;
+                    # extra keys are included exactly as sent, nulls too.
+                    "params": ep_params.request_options(),
                     "provider": effective_provider.model_dump() if effective_provider else None,
                     "reference_fields": settings.reference_fields,
                     "headers": ep.headers,
@@ -822,6 +827,17 @@ async def collect(
         skipped_backfill=skipped,
         dry_run=dry_run,
     )
+    for endpoint_id, resolved in manifest_endpoints.items():
+        if resolved.content_filter_setting_sent is None:
+            logger.warning(
+                "no_recognised_content_filter_setting",
+                endpoint=endpoint_id,
+                message=(
+                    "buttermilk sent no content-filter setting it recognises for this endpoint (content_filter_setting_sent is "
+                    "null). Any options in params or in the request are sent as written and recorded; buttermilk does not "
+                    "interpret them. Otherwise the platform's own default applies, and buttermilk does not know what it is."
+                ),
+            )
 
     if dry_run:
         return CollectResult(
