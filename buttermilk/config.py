@@ -12,10 +12,10 @@ import os
 import re
 import stat
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
-from urllib.parse import urlparse, urlsplit, urlunsplit
+from urllib.parse import quote, quote_plus, urlparse, urlsplit, urlunsplit
 
 import fsspec
 import yaml
@@ -102,11 +102,36 @@ def placeholder_values(value: Any, *, env: Mapping[str, str] | None = None) -> d
     return found
 
 
-def redact(text: str, secrets: Mapping[str, str]) -> str:
-    """Replace every secret value in ``text`` with its label (e.g. ``${API_KEY}``), longest value first."""
-    for label, value in sorted(secrets.items(), key=lambda item: len(item[1]), reverse=True):
-        if value:
-            text = text.replace(value, label)
+# Below this length a value that is not a credential is left alone: replacing "1" or "eu" everywhere would garble
+# status codes, hosts and paths in the error text. Credentials are always redacted, whatever their length.
+REDACT_MIN_LENGTH = 8
+_CREDENTIAL_HEADER_HINTS = ("auth", "key", "token", "secret", "password", "cookie", "signature", "credential", "session")
+
+
+def is_credential_header(name: str) -> bool:
+    """True for headers that carry credentials (Authorization, X-Api-Key, X-Auth-Token, Cookie, ...)."""
+    lowered = name.lower()
+    return any(hint in lowered for hint in _CREDENTIAL_HEADER_HINTS)
+
+
+def _encoded_forms(value: str) -> set[str]:
+    """The value plus the percent-encoded forms an HTTP client may print in a URL."""
+    return {value, quote(value, safe=""), quote(value, safe="/"), quote_plus(value)}
+
+
+def redact(text: str, secrets: Mapping[str, str], *, always: Collection[str] = ()) -> str:
+    """Replace each secret value, and its percent-encoded forms, in ``text`` with its label (e.g. ``${API_KEY}``).
+
+    Labels in ``always`` (credentials) are redacted whatever their length; other values only from
+    ``REDACT_MIN_LENGTH`` characters, so short non-secret placeholders do not garble the message.
+    """
+    replacements: list[tuple[str, str]] = []
+    for label, value in secrets.items():
+        if not value or (label not in always and len(value) < REDACT_MIN_LENGTH):
+            continue
+        replacements.extend((form, label) for form in _encoded_forms(value))
+    for form, label in sorted(replacements, key=lambda item: len(item[0]), reverse=True):
+        text = text.replace(form, label)
     return text
 
 

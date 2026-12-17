@@ -192,3 +192,48 @@ async def test_redacts_resolved_values_from_http_endpoint_errors(tmp_path: Path,
     (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
     assert res.error_count == 1
     assert obs.error_message == "upstream rejected Bearer ${BM_COTS_KEY}"
+
+
+async def test_percent_encoded_forms_of_resolved_values_are_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx quotes the URL it sent, so a value with characters such as '"' or '<' appears percent-encoded in its error text."""
+    monkeypatch.setenv("GW_KEY", 'SECRET"key<tail>')
+    with serve(lambda _: Reply.json({"error": "no"}, status=401)) as srv:
+        ep = _ep(srv.base_url + "/v1?key=${GW_KEY}")
+        await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
+        assert "SECRET" in srv.requests[0].path  # the value really was sent, encoded
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert "SECRET" not in (obs.error_message or ""), obs.error_message
+    assert "${GW_KEY}" in (obs.error_message or "")
+
+
+async def test_short_non_credential_values_do_not_garble_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BM_SHARD", "1")
+    with serve(lambda _: Reply.json({"error": "no"}, status=401)) as srv:
+        ep = _ep(srv.base_url + "/${BM_SHARD}/v1", headers={"X-Shard": "${BM_SHARD}"})
+        await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert "401 Unauthorized" in (obs.error_message or ""), obs.error_message
+
+
+@pytest.mark.parametrize("header", ["Authorization", "X-Api-Key", "x-goog-api-key", "X-Auth-Token"])
+async def test_short_credentials_are_always_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, header: str) -> None:
+    monkeypatch.setenv("BM_SHORT_KEY", "k9")
+    template = "Bearer ${BM_SHORT_KEY}" if header == "Authorization" else "${BM_SHORT_KEY}"
+
+    async def leaky(_: Record, client: httpx.AsyncClient) -> dict[str, object]:
+        msg = f"upstream rejected credential <{client.headers[header]}>"
+        raise RuntimeError(msg)
+
+    ep = buttermilk.http_endpoint(leaky, endpoint_kind="cots", headers={header: template})
+    await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert "k9" not in (obs.error_message or ""), obs.error_message
+
+
+async def test_short_api_key_is_always_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BM_SHORT_KEY", "k9")
+    with serve(lambda _: Reply.json({"error": "no"}, status=401)) as srv:
+        ep = _ep(srv.base_url + "/k9/v1", api_key="${BM_SHORT_KEY}")  # the key also happens to appear in the URL text
+        await buttermilk.collect(records=[Record(record_id="a", content="x")], endpoints=[ep], sink=tmp_path / "o.jsonl")
+    (obs,) = buttermilk.ObservationSink(tmp_path / "o.jsonl").read_observations_sync()
+    assert "k9" not in (obs.error_message or ""), obs.error_message

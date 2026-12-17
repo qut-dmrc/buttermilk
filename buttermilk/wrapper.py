@@ -16,7 +16,14 @@ import anyio
 import httpx
 
 from buttermilk.adapters.openai import OpenAIAdapter
-from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
+from buttermilk.config import (
+    BackoffConfig,
+    is_credential_header,
+    placeholder_values,
+    redact,
+    require_clean_credential,
+    resolve_env_placeholders,
+)
 from buttermilk.schemas import (
     Observation,
     ObservationRecordRef,
@@ -143,9 +150,23 @@ class ObservableWrapper:
         if api_key:
             self._extra_redactions.setdefault("[api_key]", api_key)
 
-    def secret_values(self) -> dict[str, str]:
-        """Every resolved value of a ${VAR} in base_url or headers, plus the api_key, keyed by a printable label."""
-        return {**placeholder_values([self.base_url, self.headers]), **self._extra_redactions}
+    def secret_values(self) -> tuple[dict[str, str], set[str]]:
+        """Return (label -> resolved value, credential labels) for every ${VAR} in base_url and headers and the api_key.
+
+        Credential labels (the api_key and anything in a credential header such as Authorization or X-Api-Key,
+        including literal values) are redacted whatever their length.
+        """
+        values = {**placeholder_values([self.base_url, self.headers]), **self._extra_redactions}
+        always = set(self._extra_redactions)
+        for name, template in self.headers.items():
+            if is_credential_header(name):
+                found = placeholder_values(template)
+                values.update(found)
+                always.update(found)
+                if not found:  # a literal credential written into the config
+                    values[f"[header {name}]"] = template
+                    always.add(f"[header {name}]")
+        return values, always
 
     def resolve_runtime_headers(self) -> dict[str, str]:
         """Resolve header ${ENV_VAR} placeholders ephemerally in memory."""
@@ -329,7 +350,8 @@ class ObservableWrapper:
                 break
         if error_message is not None:
             # httpx puts the request URL (and any ${VAR} resolved into it) in its messages; user code may echo headers.
-            error_message = redact(error_message, self.secret_values())
+            values, always = self.secret_values()
+            error_message = redact(error_message, values, always=always)
         return status, final_attempt, raw_response, parsed_output, usage, provider_model_id, error_type, error_message
 
     async def call(
