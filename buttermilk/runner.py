@@ -540,6 +540,9 @@ class _StreamingObservationWriter:
 
     A batch is written when it reaches ``max_buffer`` observations, and ``run_age_ticker`` writes any observation that
     has waited ``max_age_s``, so a slow tail of in-flight calls cannot hold finished rows in memory.
+
+    Each batch gets the next part number for this run and keeps it until written, so a retried write (the final flush
+    after a failure) goes to the same part name: a write that landed but reported failure is not written twice.
     """
 
     def __init__(self, sink: ObservationSink, *, run_id: str, shard_index: int, max_buffer: int, max_age_s: float) -> None:
@@ -549,6 +552,8 @@ class _StreamingObservationWriter:
         self._max_buffer = max_buffer
         self._max_age_s = max_age_s
         self._buffer: list[Observation] = []
+        self._unwritten: list[tuple[int, list[Observation]]] = []  # numbered batches not yet written
+        self._next_part = 0
         self._oldest: float | None = None
         self._lock = anyio.Lock()
         self.uris: list[str] = []
@@ -580,29 +585,29 @@ class _StreamingObservationWriter:
 
     async def flush(self) -> None:
         async with self._lock:
-            if not self._buffer:
-                return
-            batch, self._buffer, self._oldest = self._buffer, [], None
-            try:
-                # A started write always completes, so a cancelled run never loses or double-writes a batch.
+            if self._buffer:
+                self._unwritten.append((self._next_part, self._buffer))
+                self._next_part += 1
+                self._buffer, self._oldest = [], None
+            while self._unwritten:
+                part, batch = self._unwritten[0]
+                # A started write always completes, so a cancelled run never loses or double-writes a batch. On failure
+                # the batch stays in _unwritten so the final flush retries it to the same part; the error still
+                # propagates and stops the run.
                 with anyio.CancelScope(shield=True):
-                    uri = await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index)
-            except Exception:
-                # Keep the batch so the final flush retries it; the error still propagates and stops the run.
-                self._buffer[:0] = batch
-                self._oldest = time.monotonic()
-                raise
-            self.uris.append(uri)
-            self.written += len(batch)
-            self.ok_count += sum(1 for o in batch if o.status == "ok")
-            self.refusal_count += sum(1 for o in batch if o.status == "error" and o.is_done)
-            self.error_count += sum(1 for o in batch if not o.is_done)
-            for o in batch:
-                if o.cost is not None and o.cost.total_usd is None:
-                    self.cost_unknown += 1
-                elif o.cost is not None and o.cost.total_usd is not None:
-                    self.cost_usd += o.cost.total_usd
-                    self.cost_known += 1
+                    uri = await self._sink.write_observations(batch, run_id=self._run_id, shard_index=self._shard_index, part_index=part)
+                self._unwritten.pop(0)
+                self.uris.append(uri)
+                self.written += len(batch)
+                self.ok_count += sum(1 for o in batch if o.status == "ok")
+                self.refusal_count += sum(1 for o in batch if o.status == "error" and o.is_done)
+                self.error_count += sum(1 for o in batch if not o.is_done)
+                for o in batch:
+                    if o.cost is not None and o.cost.total_usd is None:
+                        self.cost_unknown += 1
+                    elif o.cost is not None and o.cost.total_usd is not None:
+                        self.cost_usd += o.cost.total_usd
+                        self.cost_known += 1
 
 
 def _done_keys_under_current_config(

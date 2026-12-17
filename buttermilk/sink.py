@@ -114,6 +114,7 @@ class ObservationSink:
         *,
         run_id: str | None,
         shard_index: int,
+        part_index: int | None = None,
     ) -> str:
         if not observations:
             msg = "Cannot write empty observations batch"
@@ -125,7 +126,9 @@ class ObservationSink:
             msg = f"run_id {resolved_run_id!r} must be non-empty and must not contain '.', '/', '\\' or '='"
             raise ValueError(msg)
         fs, base_dir, stem, ext = self._fs_and_layout()
-        uid = uuid.uuid4().hex[:8]
+        # The run's writer numbers its parts, so names cannot repeat within a run (run ids differ between runs); a
+        # caller without a number gets a random one. Either way 8 hex digits, which older releases also read.
+        uid = f"{part_index:08x}" if part_index is not None else uuid.uuid4().hex[:8]
         if stem is not None:
             part_path = posixpath.join(base_dir, f"{stem}.{resolved_run_id}.part-{shard_index:04d}-{uid}{ext}")
         else:
@@ -134,6 +137,13 @@ class ObservationSink:
         fs.makedirs(posixpath.dirname(part_path), exist_ok=True)
         lines = "".join(obs.model_dump_json() + "\n" for obs in validated).encode("utf-8")
         payload = gzip.compress(lines, mtime=0) if ext.endswith(".gz") else lines
+        if fs.exists(part_path):
+            # A retried write of the same batch finds its own earlier, committed copy: nothing to do. Anything else
+            # would overwrite paid-for results.
+            if fs.cat_file(part_path) == payload:
+                return part_path
+            msg = f"Refusing to overwrite existing part file {part_path}"
+            raise FileExistsError(msg)
         _atomic_write_bytes(fs, part_path, payload)
         return part_path
 
@@ -226,10 +236,11 @@ class ObservationSink:
         *,
         run_id: str | None = None,
         shard_index: int = 0,
+        part_index: int | None = None,
     ) -> str:
-        """Validate and append observations to a new immutable part file."""
+        """Validate and write observations to a new immutable part file; rewriting the same rows to the same part is a no-op."""
         return await anyio.to_thread.run_sync(
-            lambda: self._write_observations_sync(observations, run_id=run_id, shard_index=shard_index),
+            lambda: self._write_observations_sync(observations, run_id=run_id, shard_index=shard_index, part_index=part_index),
         )
 
     async def read_observations(
