@@ -100,7 +100,7 @@ def test_exit_code_2_after_no_backfill_tells_you_to_drop_the_flag(tmp_path: Path
 @pytest.mark.parametrize(
     ("mutate", "needle"),
     [
-        (lambda s: s.replace("max_tokens: 8", "max_tokens: 8, temprature: 1"), "temprature"),
+        (lambda s: s.replace("reference_fields: [gold]", "reference_fields: [gold]\nconcurency: 2"), "concurency"),
         (lambda s: s.replace("params: { temperature: 0.0, max_tokens: 8 }\n", ""), "GenerationParams"),
         (lambda s: s.replace("${BM_TEST_TOKEN}", "${BM_UNSET_TOKEN}"), "BM_UNSET_TOKEN"),
         (lambda s: s.replace("reference_fields: [gold]", "reference_fields: [golden]"), "golden"),

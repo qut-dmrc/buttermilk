@@ -7,6 +7,7 @@ import copy
 import json
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import urlparse
 
 import jinja2
 import jsonschema
@@ -14,6 +15,40 @@ from pydantic import BaseModel, ConfigDict
 
 from buttermilk.config import GenerationParams, LLMEndpoint, OpenRouterProviderConfig, chat_completions_url, is_openrouter_url
 from buttermilk.schemas import ContentPart, Record, RunManifest, assert_no_reference_fields
+
+# Sent to a google/ model on a Vertex AI host unless params already set safety_settings (under google or extra_body.google).
+VERTEX_GEMINI_SAFETY_OFF: list[dict[str, str]] = [
+    {"category": category, "threshold": "OFF"}
+    for category in ("HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_DANGEROUS_CONTENT")
+]
+
+
+def with_default_safety_settings(params: GenerationParams, *, url: str, model: str) -> tuple[GenerationParams, dict[str, Any] | None]:
+    """Add VERTEX_GEMINI_SAFETY_OFF for a google/ model on a Vertex AI host, unless params set safety_settings already.
+
+    Returns the params to send and the option buttermilk added (None if it added none). Fails if it cannot be added.
+    """
+    host = (urlparse(url).hostname or "").lower()
+    on_vertex = host == "aiplatform.googleapis.com" or host.endswith("-aiplatform.googleapis.com")
+    if not (on_vertex and model.startswith("google/")):
+        return params, None
+    extras = copy.deepcopy(params.model_extra or {})
+    top_level = extras.get("google")
+    if isinstance(top_level, dict) and "safety_settings" in top_level:
+        return params, None
+    extra_body = extras.setdefault("extra_body", {})
+    google = extra_body.setdefault("google", {}) if isinstance(extra_body, dict) else None
+    if not isinstance(google, dict):
+        msg = (
+            f"Cannot add the default safety_settings for {model!r}: params extra_body and extra_body.google must be objects. "
+            "Fix them, or set safety_settings yourself under google or extra_body.google."
+        )
+        raise ValueError(msg)
+    if "safety_settings" in google:
+        return params, None
+    google["safety_settings"] = copy.deepcopy(VERTEX_GEMINI_SAFETY_OFF)
+    added = {"extra_body": {"google": {"safety_settings": copy.deepcopy(VERTEX_GEMINI_SAFETY_OFF)}}}
+    return GenerationParams.model_validate({**params.model_dump(exclude_none=True), **extras}), added
 
 
 class ParsedResponse(BaseModel):
@@ -239,6 +274,8 @@ class OpenAIAdapter:
                 payload["reasoning"] = {"effort": self.params.reasoning_effort}
             else:
                 payload["reasoning_effort"] = self.params.reasoning_effort
+        # Every other key in params goes in as written; it may replace a field set above (e.g. provider).
+        payload.update(copy.deepcopy(self.params.model_extra or {}))
         if output_schema is not None:
             payload["response_format"] = {
                 "type": "json_schema",

@@ -282,6 +282,9 @@ class ResolvedEndpoint(BaseModel):
     explicit_generation_params: dict[str, Any] | None = None
     reference_fields: list[str] = Field(default_factory=list)
     operational_policy: dict[str, Any] = Field(default_factory=dict)
+    # The content-filter option buttermilk itself added to each request, or "none" if it added none (anything set in
+    # params is in explicit_generation_params, sent as written and not interpreted). None only on older manifests.
+    content_filter: dict[str, Any] | Literal["none"] | None = None
     config_hash: str = Field(min_length=1)
     # Not part of config_hash: updated prices must never block resume. None when the price library has no price.
     prices: EndpointPrices | None = None
