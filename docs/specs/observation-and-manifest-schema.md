@@ -40,7 +40,7 @@ Written once to the durable `fsspec` sink (`manifests/manifest_<manifest_id>.jso
 | `request_provenance` | `dict[str, ProvenanceSnapshot]` | Yes      | Map of `request_hash` to `{prompt_id, criterion, resolved_system_block_hash, prompt_template_hash, output_schema_hash}` over the unrendered `(resolved_system_block, prompt_template, criterion, output_schema)` tuple                                                                                                                             |
 | `execution_env`      | `ExecutionEnvMetadata`          | Yes      | Runner type (`local`, `cloud_run_job`, `hf_job`, `prefect_push`), operational `concurrency`/`backoff` policy, Python version, OS, CLI flags                                                                                                                                                                                                        |
 
-**No Secret Leakage**: `RunManifest` records `base_url`, model/endpoint identifiers, and OpenRouter `provider`/`zdr` routing ONLY -- never API keys, bearer tokens, or `${ENV_VAR}` secret values.
+**No Secret Leakage**: `RunManifest` records `base_url` / `chat_url` as unresolved `${ENV_VAR}` templates, model/endpoint identifiers, and OpenRouter `provider`/`zdr` routing ONLY -- never API keys, bearer tokens, or resolved `${ENV_VAR}` values. `config_hash` is computed over the same templates (plus unresolved header values), so rotating a credential does not change an endpoint's identity.
 
 ### `Observation` (Append-Only JSONL Envelope)
 

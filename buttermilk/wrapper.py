@@ -430,7 +430,12 @@ def http_endpoint(
     concurrency: int | None = None,
     backoff: BackoffConfig | None = None,
 ) -> ObservableWrapper:
-    """Wrap an async COTS or REST/GraphQL callable in a generic ObservableWrapper."""
+    """Wrap an async COTS or REST/GraphQL callable in a generic ObservableWrapper.
+
+    The endpoint's config_hash (its identity for backfill) covers endpoint_id, kind, base_url, provider_model_id,
+    reference_fields and header templates, not ``fn`` itself: if you change what the callable does, give it a new
+    endpoint_id, or backfill will count earlier rows as done.
+    """
     resolved_id = endpoint_id or fn.__name__
     return ObservableWrapper(
         endpoint_id=resolved_id,
