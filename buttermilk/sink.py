@@ -195,7 +195,7 @@ class ObservationSink:
             with fs.open(path, "rb") as fh:
                 raw_bytes = fh.read()
             text = gzip.decompress(raw_bytes).decode("utf-8") if path.lower().endswith(".gz") else raw_bytes.decode("utf-8")
-            for line in text.splitlines():
+            for line in text.split("\n"):  # not splitlines(): JSON leaves U+2028, U+0085 etc. unescaped inside strings
                 if not line.strip():
                     continue
                 obs = Observation.model_validate(json.loads(line))
