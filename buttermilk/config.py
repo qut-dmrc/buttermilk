@@ -19,10 +19,11 @@ from typing import Any, Literal
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import fsspec
+import httpx
 import jsonschema
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from pydantic.json_schema import JsonValue
+from pydantic.json_schema import JsonValue, SkipJsonSchema
 
 from buttermilk.schemas import Record, find_reference_field_paths, strip_reference_fields
 
@@ -277,7 +278,7 @@ class SinkConfig(BaseModel):
 class LLMEndpoint(BaseModel):
     """OpenAI-compatible LLM endpoint definition (OpenRouter default)."""
 
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     id: str = Field(min_length=1)
     kind: Literal["llm"] = "llm"
@@ -287,6 +288,9 @@ class LLMEndpoint(BaseModel):
     # rawPredict URL). Used verbatim instead of {base_url}/chat/completions; mutually exclusive with base_url.
     chat_url: str | None = None
     api_key: str | None = None
+    # How the Authorization header is supplied when not by api_key: "google" = the machine's Google application-default
+    # login, renewed as needed for every try (needs the [google] extra). From Python, any httpx.Auth object.
+    auth: Literal["google"] | SkipJsonSchema[httpx.Auth] | None = None
     headers: dict[str, str] = Field(default_factory=dict)
     params: GenerationParams | None = None
     provider: OpenRouterProviderConfig | None = None
@@ -310,6 +314,9 @@ class LLMEndpoint(BaseModel):
                 raise ValueError(msg)
         if self.provider is not None and not is_openrouter_url(self.target_url_template):
             msg = f"Endpoint {self.id!r} sets OpenRouter 'provider' on non-OpenRouter URL {self.target_url_template!r}"
+            raise ValueError(msg)
+        if self.auth is not None and (self.api_key is not None or any(key.lower() == "authorization" for key in self.headers)):
+            msg = f"Endpoint {self.id!r}: auth supplies the Authorization header; do not also set api_key or an Authorization header"
             raise ValueError(msg)
         validate_env_syntax(self.base_url)
         validate_env_syntax(self.chat_url)

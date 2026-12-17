@@ -21,6 +21,7 @@ import httpx
 from httpx_retries import Retry, RetryTransport
 
 from buttermilk.adapters.openai import InvalidOutput, OpenAIAdapter, ProviderError, Refusal
+from buttermilk.auth import LoginExpiredError, resolve_auth
 from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
 from buttermilk.cost import ModelPricing, observation_cost
 from buttermilk.schemas import (
@@ -74,10 +75,10 @@ class _CallLog:
     requests: list[SentRequest] = field(default_factory=list)
     failed: list[FailedAttempt] = field(default_factory=list)
     _by_outcome: dict[int, FailedAttempt] = field(default_factory=dict)
-    _unlogged: dict[int, tuple[int, str | None]] = field(default_factory=dict)  # id(failed) -> (try number, message)
+    _unlogged: dict[int, tuple[int | None, str | None]] = field(default_factory=dict)  # id(failed) -> (try number, message)
 
-    def tried(self, request: httpx.Request, started_at: datetime, outcome: httpx.Response | Exception) -> None:
-        self.tries += 1
+    def tried(self, request: httpx.Request, started_at: datetime, outcome: httpx.Response | Exception, *, sent: bool = True) -> None:
+        self.tries += sent
         if (index := request.extensions.get("buttermilk_request_index")) is None:  # first try of this request
             index = request.extensions["buttermilk_request_index"] = len(self.requests)
             url = redact(str(request.url.copy_with(query=None, fragment=None)), self.secrets)
@@ -96,7 +97,7 @@ class _CallLog:
             failed = FailedAttempt(request=index, started_at=started_at, error_type=type(outcome).__name__, error_message=message)
         self.failed.append(failed)
         self._by_outcome[id(outcome)] = failed
-        self._unlogged[id(failed)] = (self.tries, message)
+        self._unlogged[id(failed)] = (self.tries if sent else None, message)
 
     def waiting(self, outcome: httpx.Response | Exception, wait_s: float, waited_s: float) -> None:
         """Note the wait that follows a failed try, and log the try with it before the wait starts."""
@@ -149,6 +150,55 @@ class _RecordingTransport(httpx.AsyncBaseTransport):
 
     async def aclose(self) -> None:
         await self._inner.aclose()
+
+
+class _AuthTransport(httpx.AsyncBaseTransport):
+    """Adds the login to every try, under the retry layer, so a retry sent after a long wait carries a fresh token.
+
+    Drives any httpx.Auth flow (GoogleAuth: one renewal and one resend on a 401). Failing to get a token is recorded as
+    a failed try of the request that needed it; nothing was sent, so it does not count as an HTTP try.
+    """
+
+    def __init__(self, inner: httpx.AsyncBaseTransport, auth: httpx.Auth) -> None:
+        self._inner, self._auth = inner, auth
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        flow = self._auth.async_auth_flow(request)
+        started_at = datetime.now(tz=UTC)
+        try:
+            request = await flow.__anext__()
+        except Exception as exc:
+            self._failed(request, started_at, exc)
+            raise
+        while True:
+            response = await self._inner.handle_async_request(request)
+            started_at = datetime.now(tz=UTC)
+            try:
+                request = await flow.asend(response)
+            except StopAsyncIteration:
+                return response
+            except LoginExpiredError:
+                _log_login_failure(request)
+                raise
+            except Exception as exc:
+                self._failed(request, started_at, exc)
+                raise
+            await response.aclose()
+
+    @staticmethod
+    def _failed(request: httpx.Request, started_at: datetime, exc: Exception) -> None:
+        if (log := _CALL_LOG.get()) is not None:
+            log.tried(request, started_at, exc, sent=False)
+        if isinstance(exc, LoginExpiredError):
+            _log_login_failure(request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+
+def _log_login_failure(request: httpx.Request) -> None:
+    if (log := _CALL_LOG.get()) is not None:
+        log.logger.error("login_needs_renewing", url=redact(str(request.url.copy_with(query=None, fragment=None)), log.secrets))
 
 
 class _StopRetrying(Exception):  # noqa: N818 - carries the response to hand back, not an error
@@ -295,11 +345,16 @@ def classify_error(exc: Exception) -> ErrorInfo:
 
 
 def build_http_client(
-    *, headers: dict[str, str], policy: BackoffConfig, concurrency: int, transport: httpx.AsyncBaseTransport | None = None
+    *,
+    headers: dict[str, str],
+    policy: BackoffConfig,
+    concurrency: int,
+    transport: httpx.AsyncBaseTransport | None = None,
+    auth: httpx.Auth | None = None,
 ) -> httpx.AsyncClient:
     """Create an AsyncClient that retries 408/429/5xx, timeouts and network errors (POST included) as BackoffConfig says.
 
-    Layers: httpx-retries (as _Retry) over _RecordingTransport over the network. Connecting has a time limit; waiting
+    Layers: httpx-retries (as _Retry) over _AuthTransport (if auth is set) over _RecordingTransport over the network. Connecting has a time limit; waiting
     for the answer has none unless read_timeout_s is set; waiting for a free connection in our own pool never times out.
     """
     retry = _Retry(
@@ -313,7 +368,10 @@ def build_http_client(
     limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)
     inner = transport or httpx.AsyncHTTPTransport(limits=limits, socket_options=_KEEPALIVE)
     timeout = httpx.Timeout(connect=policy.connect_timeout_s, read=policy.read_timeout_s, write=None, pool=None)
-    return httpx.AsyncClient(headers=headers, timeout=timeout, transport=_RetryTransport(transport=_RecordingTransport(inner), retry=retry))
+    tries: httpx.AsyncBaseTransport = _RecordingTransport(inner)
+    if auth is not None:
+        tries = _AuthTransport(tries, auth)
+    return httpx.AsyncClient(headers=headers, timeout=timeout, transport=_RetryTransport(transport=tries, retry=retry))
 
 
 class ObservableWrapper:
@@ -337,6 +395,7 @@ class ObservableWrapper:
         fn: HTTPHandler | None = None,
         redactions: Mapping[str, str] | None = None,
         pricing: ModelPricing | None = None,
+        auth: httpx.Auth | None = None,
     ) -> None:
         self.endpoint_id = endpoint_id
         self.endpoint_kind = endpoint_kind
@@ -352,6 +411,10 @@ class ObservableWrapper:
         self.api_key = api_key
         self.fn = fn
         self.pricing = pricing
+        self.auth = auth
+        if auth is not None and (api_key or any(key.lower() == "authorization" for key in self.headers)):
+            msg = f"Endpoint {endpoint_id!r}: auth supplies the Authorization header; do not also set api_key or an Authorization header"
+            raise ValueError(msg)
         # label -> secret value, removed from every error_message this wrapper records (raw_response stays untouched).
         self._extra_redactions = dict(redactions or {})
         if api_key:
@@ -528,6 +591,8 @@ class ObservableWrapper:
             # Tokens were billed even though the output was unusable; keep cost accounting complete.
             raw_usage = raw_response.get("usage") if isinstance(raw_response, dict) else None
             usage = copy.deepcopy(raw_usage) if isinstance(raw_usage, dict) else None
+        except LoginExpiredError:
+            raise  # stops the run: every further call would fail the same way
         except Exception as exc:
             failure = exc
         error = classify_error(failure)
@@ -559,7 +624,7 @@ class ObservableWrapper:
         log = _CallLog(logger=logger.bind(record_id=record.record_id), secrets=self.secret_values())
         log_token = _CALL_LOG.set(log)
         owns_client = client is None
-        active_client = client or build_http_client(headers=resolved_headers, policy=policy, concurrency=1)
+        active_client = client or build_http_client(headers=resolved_headers, policy=policy, concurrency=1, auth=self.auth)
         if not owns_client and resolved_headers:
             for h_key, h_val in resolved_headers.items():
                 active_client.headers.setdefault(h_key, h_val)
@@ -636,6 +701,7 @@ def http_endpoint(
     repeats: int | None = None,
     concurrency: int | None = None,
     backoff: BackoffConfig | None = None,
+    auth: Literal["google"] | httpx.Auth | None = None,
 ) -> ObservableWrapper:
     """Wrap an async COTS or REST/GraphQL callable in a generic ObservableWrapper.
 
@@ -656,4 +722,5 @@ def http_endpoint(
         concurrency=concurrency,
         backoff=backoff,
         fn=fn,
+        auth=resolve_auth(auth),
     )

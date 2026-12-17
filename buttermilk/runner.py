@@ -22,6 +22,7 @@ from genai_prices.data_snapshot import DataSnapshot
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 from buttermilk.adapters.openai import OpenAIAdapter, with_default_safety_settings
+from buttermilk.auth import GoogleAuth, auth_method, resolve_auth
 from buttermilk.config import (
     BackoffConfig,
     CollectConfig,
@@ -397,6 +398,7 @@ def _plan_cells(
             api_key=api_key,
             redactions={**placeholder_values(ep.api_key), **({"[api_key]": api_key} if api_key else {})},
             pricing=pricing,
+            auth=resolve_auth(ep.auth),
         )
         wrapper.resolve_runtime_headers()  # fail at setup (and in --dry-run) on unset or malformed header values
         manifest_endpoints[ep.id] = ResolvedEndpoint(
@@ -414,6 +416,7 @@ def _plan_cells(
                 "concurrency": ep_concurrency,
                 "backoff": ep_backoff.model_dump(),
                 "header_keys": sorted(ep.headers.keys()),
+                **({"auth": auth_method(wrapper.auth)} if wrapper.auth is not None else {}),
             },
             config_hash=sha256_canonical(
                 {
@@ -500,6 +503,7 @@ def _plan_cells(
             concurrency=w_concurrency,
             backoff=w_backoff,
             fn=wrapper.fn,
+            auth=wrapper.auth,
         )
         manifest_endpoints[wrapper.endpoint_id] = ResolvedEndpoint(
             endpoint_kind=wrapper.endpoint_kind,
@@ -514,6 +518,7 @@ def _plan_cells(
                 "concurrency": w_concurrency,
                 "backoff": w_backoff.model_dump(),
                 "header_keys": sorted(wrapper.headers.keys()),
+                **({"auth": auth_method(wrapper.auth)} if wrapper.auth is not None else {}),
             },
             config_hash=sha256_canonical(
                 {
@@ -740,6 +745,7 @@ async def _execute_cells(
             policy=wrapper.backoff or BackoffConfig(),
             concurrency=conc,
             transport=transport,
+            auth=wrapper.auth,
         )
 
         async with client:
@@ -888,6 +894,11 @@ async def collect(
                     "interpret them. Otherwise the platform's own default applies, and buttermilk does not know what it is."
                 ),
             )
+
+    # Get each login's first token now (in --dry-run too), so a missing package or a bad login fails before any cell runs.
+    for auth in {id(cell.wrapper.auth): cell.wrapper.auth for cell in todo}.values():
+        if isinstance(auth, GoogleAuth):
+            await auth.token()
 
     if dry_run:
         return CollectResult(

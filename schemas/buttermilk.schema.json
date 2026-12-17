@@ -222,6 +222,19 @@
           "default": null,
           "title": "Api Key"
         },
+        "auth": {
+          "anyOf": [
+            {
+              "const": "google",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Auth"
+        },
         "headers": {
           "additionalProperties": {
             "type": "string"
