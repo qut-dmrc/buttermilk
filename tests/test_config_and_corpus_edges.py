@@ -131,8 +131,18 @@ async def test_one_line_prose_mentioning_a_file_is_literal_text(tmp_path: Path, 
     assert text in sent
 
 
-@pytest.mark.parametrize("site", ["system_prompt", "prompts", "criteria", "endpoint_system_prompt"])
-@pytest.mark.parametrize("typo", ["prompts/judge", "prompts\\judge", "judge.md"])
+@pytest.mark.parametrize(
+    ("site", "typo"),
+    [
+        *[
+            (site, typo)
+            for site in ("system_prompt", "prompts", "endpoint_system_prompt")
+            for typo in ("prompts/judge", "prompts\\judge", "judge.md")
+        ],
+        ("criteria", "judge.md"),
+        ("criteria", "rubrics/hate.md"),
+    ],
+)
 async def test_whitespace_free_path_typo_without_a_file_fails(tmp_path: Path, site: str, typo: str) -> None:
     with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
         with pytest.raises(FileNotFoundError, match="Prompt/criterion file not found"):
@@ -140,6 +150,20 @@ async def test_whitespace_free_path_typo_without_a_file_fails(tmp_path: Path, si
                 records=[Record(record_id="a", content="hello")], sink=tmp_path / "obs.jsonl", dry_run=True, **_site_kwargs(site, typo, srv.base_url)
             )
         assert srv.requests == []
+
+
+@pytest.mark.parametrize("label", ["hate/threatening", "yes/no", "self-harm/intent"])
+async def test_slash_labels_are_valid_criteria(tmp_path: Path, label: str) -> None:
+    """Moderation-style category names contain slashes; as criteria they are labels, not paths."""
+    with serve(lambda _: Reply.json(chat_completion("ok"))) as srv:
+        res = await buttermilk.collect(
+            records=[Record(record_id="a", content="hello")], sink=tmp_path / "obs.jsonl", **_site_kwargs("criteria", label, srv.base_url)
+        )
+        body = srv.requests[0].json()
+    assert res.ok_count == 1
+    assert label in body["messages"][0]["content"]
+    (obs,) = res.read_observations()
+    assert obs.criterion == label
 
 
 @pytest.mark.parametrize("site", ["system_prompt", "prompts", "criteria", "endpoint_system_prompt"])

@@ -426,16 +426,19 @@ _NEVER_IN_A_PATH = ("\n", "\r", "\x00")
 _NAME_REJECTED_ERRNOS = frozenset({errno.ENAMETOOLONG, errno.EINVAL})
 
 
-def _looks_like_file_reference(value: str) -> bool:
+def _looks_like_file_reference(value: str, *, separator_means_path: bool = True) -> bool:
     """True if a value that names no existing file must have been meant as one, so it fails instead of being sent.
 
     Only whitespace-free, non-template strings qualify, and only when they contain a path separator or end in a
     prompt-file suffix: ``prompts/judge`` and ``judge.md`` are path typos, while ``Use the codebook in codebook.md``
-    and the bare criterion ``clarity`` are literal text.
+    and the bare criterion ``clarity`` are literal text. With ``separator_means_path=False`` (criteria, where labels
+    such as ``hate/threatening`` are common) only the suffix counts.
     """
     if any(ch.isspace() or ch == "\x00" for ch in value) or "{{" in value or "{%" in value:
         return False
-    return "/" in value or "\\" in value or Path(value).suffix.lower() in _PROMPT_FILE_SUFFIXES
+    if separator_means_path and ("/" in value or "\\" in value):
+        return True
+    return Path(value).suffix.lower() in _PROMPT_FILE_SUFFIXES
 
 
 def _regular_file_status(candidate: Path) -> tuple[bool, str | None]:
@@ -455,7 +458,7 @@ def _regular_file_status(candidate: Path) -> tuple[bool, str | None]:
     return stat.S_ISREG(st.st_mode), None
 
 
-def _resolve_existing_file(value: str, base_dir: Path | None) -> Path | None:
+def _resolve_existing_file(value: str, base_dir: Path | None, *, separator_means_path: bool = True) -> Path | None:
     if any(ch in value for ch in _NEVER_IN_A_PATH):
         return None
     candidate = Path(value)
@@ -467,7 +470,7 @@ def _resolve_existing_file(value: str, base_dir: Path | None) -> Path | None:
         if is_file:
             return path
         rejection = rejection or reason
-    if _looks_like_file_reference(value):
+    if _looks_like_file_reference(value, separator_means_path=separator_means_path):
         where = f" (looked in {base_dir} and the working directory)" if base_dir is not None else ""
         why = f" The OS rejected the name: {rejection}." if rejection else ""
         msg = f"Prompt/criterion file not found: {value!r}{where}.{why} Refusing to send the path itself as prompt text."
@@ -486,8 +489,12 @@ def resolve_text_or_path(value: str | Path | None, *, base_dir: Path | None = No
 
 
 def resolve_criterion(entry: str, *, base_dir: Path | None = None) -> tuple[str, str]:
-    """Return (criterion_label, criterion_rubric_text) for a criterion string or file path."""
-    target = _resolve_existing_file(entry, base_dir)
+    """Return (criterion_label, criterion_rubric_text) for a criterion string or file path.
+
+    Criteria are often category labels containing slashes ("hate/threatening", "yes/no"), so for criteria only a
+    prompt-file suffix marks a missing value as a path typo; an existing file still wins.
+    """
+    target = _resolve_existing_file(entry, base_dir, separator_means_path=False)
     if target is not None:
         return target.stem, target.read_text(encoding="utf-8")
     return entry, entry
