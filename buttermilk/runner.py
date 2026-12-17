@@ -26,7 +26,6 @@ from buttermilk.config import (
     CorpusConfig,
     GenerationParams,
     LLMEndpoint,
-    MCPServerConfig,
     OpenRouterProviderConfig,
     SinkConfig,
     assemble_system_block,
@@ -135,7 +134,6 @@ class _ActiveSettings:
     backoff: BackoffConfig
     llm_endpoints: list[LLMEndpoint]
     custom_wrappers: list[ObservableWrapper]
-    mcp_servers: dict[str, MCPServerConfig]
     base_dir: Path
 
 
@@ -229,9 +227,6 @@ def _merge_active_settings(
         resolved_c = resolve_env_placeholders(raw_corpus)
         resolved_corpus = CorpusConfig.model_validate(resolved_c) if isinstance(resolved_c, dict) else str(resolved_c)
 
-    resolved_mcp = {
-        name: MCPServerConfig.model_validate(resolve_env_placeholders(mcp_cfg.model_dump())) for name, mcp_cfg in validated.mcp_servers.items()
-    }
     # Resolve ${VAR} everywhere except the secret-bearing fields, which stay as templates: base_url, api_key and
     # headers are resolved only in memory when the request is built, and the manifest and config_hash record the
     # templates, so a token never reaches an output and rotating it does not look like a config change.
@@ -264,7 +259,6 @@ def _merge_active_settings(
         backoff=validated.backoff,
         llm_endpoints=resolved_llm_eps,
         custom_wrappers=custom_wrappers,
-        mcp_servers=resolved_mcp,
         base_dir=base_dir,
     )
 
@@ -688,7 +682,6 @@ async def collect(
     repeats: int | None = None,
     concurrency: int | None = None,
     backoff: BackoffConfig | None = None,
-    mcp_servers: dict[str, MCPServerConfig] | None = None,
     backfill: bool = True,
     dry_run: bool = False,
     smoke: int | None = None,
@@ -712,7 +705,6 @@ async def collect(
         "repeats": repeats,
         "concurrency": concurrency,
         "backoff": backoff,
-        "mcp_servers": mcp_servers,
     }
     settings = _merge_active_settings(
         config,
@@ -720,12 +712,6 @@ async def collect(
         endpoints=endpoints,
         has_records=records is not None,
     )
-    if settings.mcp_servers:
-        msg = (
-            f"mcp_servers {sorted(settings.mcp_servers)} are validated but not used by collect(): buttermilk v2.0 has no MCP "
-            "integration in the collection loop. Use the [mcp] client in your corpus-preparation step and remove mcp_servers here."
-        )
-        raise NotImplementedError(msg)
     loaded_records = _load_active_records(
         settings,
         records=records,

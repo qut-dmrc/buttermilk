@@ -358,7 +358,8 @@ class Observation(BaseModel):
     criterion: str | None = None
     request_hash: str | None = None
     repeat_idx: int = Field(ge=0)
-    attempt: int = Field(ge=1)
+    # No longer written: retries now happen inside the HTTP client (httpx-retries). Kept so rows from earlier runs load.
+    attempt: int | None = Field(default=None, ge=1)
     status: Literal["ok", "error"]
     raw_response: dict[str, Any] | list[Any] | str | None = None
     parsed_output: dict[str, Any] | None = None
