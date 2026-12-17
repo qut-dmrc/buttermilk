@@ -221,7 +221,7 @@ async def test_structured_output_failures_are_errors_with_verbatim_raw(tmp_path:
     schema = {"type": "object", "properties": {"label": {"type": "string"}}, "required": ["label"], "additionalProperties": False}
     with serve(lambda _: Reply.json(body)) as srv:
         res, obs = await _collect_one(tmp_path, srv.base_url, output_schema=schema)
-    assert res.error_count == 1
+    assert res.invalid_output_count == 1
     assert obs[0].parsed_output is None
     assert obs[0].raw_response == body
     # Billed tokens are surfaced even when the output failed validation, so cost accounting stays complete.

@@ -18,6 +18,7 @@ from typing import Any, Literal
 from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import fsspec
+import jsonschema
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -473,7 +474,7 @@ def resolve_output_schema(value: str | Path | dict[str, Any] | None, *, base_dir
     if value is None:
         return None
     if isinstance(value, dict):
-        return value
+        return _checked_schema(value)
     candidate = Path(value)
     if not candidate.is_absolute() and base_dir is not None and _regular_file_status(base_dir / candidate)[0]:
         candidate = base_dir / candidate
@@ -486,7 +487,13 @@ def resolve_output_schema(value: str | Path | dict[str, Any] | None, *, base_dir
     if not isinstance(loaded, dict):
         msg = f"Output schema in {candidate} must be a JSON object"
         raise ValueError(msg)
-    return loaded
+    return _checked_schema(loaded)
+
+
+def _checked_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Fail at setup (dry runs included) on a schema that is not valid JSON Schema, before any call is billed."""
+    jsonschema.validators.validator_for(schema).check_schema(schema)
+    return schema
 
 
 def assemble_system_block(

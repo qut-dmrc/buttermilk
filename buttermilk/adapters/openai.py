@@ -85,6 +85,17 @@ class Refusal(Exception):  # noqa: N818 - recorded as error_class="refusal", not
         self.signal = signal
 
 
+class InvalidOutput(Exception):  # noqa: N818 - recorded as error_class="invalid_output", not by its class name
+    """A valid chat completion whose content is missing, not JSON, or fails the output schema: the model's answer.
+
+    ``cause`` is the underlying error; the message adds the finish_reason as sent, so truncation is visible.
+    """
+
+    def __init__(self, cause: Exception, platform_fields: str) -> None:
+        super().__init__(f"{cause} ({platform_fields})")
+        self.cause = cause
+
+
 def _platform_fields(choice: dict[str, Any], message: dict[str, Any]) -> str:
     """The finish_reason and any refusal exactly as the platform sent them."""
     fields = {"finish_reason": choice.get("finish_reason")}
@@ -114,6 +125,8 @@ def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(message, dict):
         msg = "Response JSON choices[0] has neither a 'message' object nor a finish_reason"
         raise ValueError(msg)
+    if first.get("finish_reason") == "error":  # the platform says generation failed: not an answer, so retried
+        raise ProviderError(_platform_fields(first, message))
     refusal = message.get("refusal")
     if first.get("finish_reason") == "content_filter" or (isinstance(refusal, str) and refusal.strip()):
         signal = "content_filter" if first.get("finish_reason") == "content_filter" else "refusal"
@@ -121,16 +134,28 @@ def _first_choice_message(raw_response: dict[str, Any]) -> dict[str, Any]:
     return message
 
 
-def _extract_assistant_text(raw_response: dict[str, Any]) -> str:
-    message = _first_choice_message(raw_response)
+def _assistant_text(message: dict[str, Any]) -> str:
     content = message.get("content")
     if isinstance(content, str):
         return content
     if isinstance(content, list):
         parts = [item.get("text", "") for item in content if isinstance(item, dict) and item.get("type") == "text"]
         return "".join(parts)
-    msg = f"Assistant message has no text content ({_platform_fields(raw_response['choices'][0], message)})"
+    msg = "Assistant message has no text content"
     raise ValueError(msg)
+
+
+def _structured_output(choice: dict[str, Any], message: dict[str, Any], output_schema: dict[str, Any]) -> dict[str, Any]:
+    """Decode and validate the answer; only a missing, undecodable or schema-failing answer is InvalidOutput."""
+    try:
+        candidate = json.loads(_assistant_text(message))
+        if not isinstance(candidate, dict):
+            msg = "Structured response must decode to a JSON object"
+            raise ValueError(msg)
+        jsonschema.validators.validator_for(output_schema)(output_schema).validate(candidate)
+    except (ValueError, jsonschema.ValidationError) as exc:  # json.JSONDecodeError is a ValueError
+        raise InvalidOutput(exc, _platform_fields(choice, message)) from exc
+    return candidate
 
 
 class OpenAIAdapter:
@@ -257,7 +282,7 @@ class OpenAIAdapter:
         output_schema: dict[str, Any] | None = None,
     ) -> ParsedResponse:
         """Validate optional structured output and extract usage without mutating raw_response."""
-        _first_choice_message(raw_response)
+        message = _first_choice_message(raw_response)
         raw_model = raw_response.get("model")
         provider_model_id = raw_model if isinstance(raw_model, str) and raw_model else self.endpoint.model
 
@@ -266,13 +291,7 @@ class OpenAIAdapter:
 
         parsed_output: dict[str, Any] | None = None
         if output_schema is not None:
-            text = _extract_assistant_text(raw_response)
-            candidate = json.loads(text)
-            if not isinstance(candidate, dict):
-                msg = "Structured response must decode to a JSON object"
-                raise ValueError(msg)
-            jsonschema.validate(instance=candidate, schema=output_schema)
-            parsed_output = candidate
+            parsed_output = _structured_output(raw_response["choices"][0], message, output_schema)
 
         return ParsedResponse(
             parsed_output=parsed_output,

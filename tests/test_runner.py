@@ -237,7 +237,7 @@ async def test_python_only_rest_and_schema_validation_error_preserves_raw_respon
         transport=httpx.MockTransport(handler),
     )
     assert res_llm.ok_count == 0
-    assert res_llm.error_count == 1
+    assert res_llm.invalid_output_count == 1
 
     all_obs = await ObservationSink(tmp_path / "llm_obs").read_observations()
     assert len(all_obs) == 1
