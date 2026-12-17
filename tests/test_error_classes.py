@@ -7,6 +7,7 @@ platform's own message when it sent one; raw_response and http_status keep the r
 
 from __future__ import annotations
 
+import json
 import socket
 from pathlib import Path
 from typing import Any
@@ -131,23 +132,83 @@ async def test_refusal_class_names_the_signal_and_keeps_the_platforms_words(tmp_
 
 
 @pytest.mark.parametrize(
-    ("reply", "error_type", "structured"),
+    ("reply", "error_type"),
     [
-        (Reply(status=200, body=b"<html>not json</html>"), "JSONDecodeError", False),
-        (Reply.json({"id": "x", "object": "chat.completion", "model": "m", "choices": []}), "ValueError", False),
-        (Reply.json(chat_completion('{"label": "tru', finish_reason="length")), "JSONDecodeError", True),
-        (Reply.json(chat_completion('{"other": 1}')), "ValidationError", True),
-        (Reply.json(_choice_body({"role": "assistant", "content": None}, "SOME_NEW_REASON")), "ValueError", True),
+        (Reply(status=200, body=b"<html>not json</html>"), "JSONDecodeError"),
+        (Reply.json({"id": "x", "object": "chat.completion", "model": "m", "choices": []}), "ValueError"),
+        (Reply.json(["not", "a", "completion"]), "TypeError"),
     ],
-    ids=["not-json", "no-choices", "truncated-json", "schema-mismatch", "no-text-unknown-finish-reason"],
+    ids=["html", "no-choices", "json-array"],
 )
-async def test_invalid_response_class_keeps_the_exception_name(tmp_path: Path, reply: Reply, error_type: str, structured: bool) -> None:
+async def test_invalid_response_is_a_2xx_body_that_is_not_a_chat_completion(tmp_path: Path, reply: Reply, error_type: str) -> None:
     with serve(lambda _: reply) as srv:
-        obs = await _one(tmp_path, _ep(srv.base_url), output_schema=SCHEMA if structured else None)
-    assert (obs.status, obs.error_class, obs.error_type) == ("error", "invalid_response", error_type)
+        obs = await _one(tmp_path, _ep(srv.base_url), output_schema=SCHEMA)
+    assert (obs.status, obs.error_class, obs.error_type, obs.is_done) == ("error", "invalid_response", error_type, False)
     assert obs.raw_response is not None
-    if error_type == "ValueError" and structured:
-        assert '"SOME_NEW_REASON"' in (obs.error_message or "")  # an unknown finish_reason is passed on verbatim
+
+
+INVALID_OUTPUTS = {
+    "truncated-json": (chat_completion('{"label": "tru', finish_reason="length"), "JSONDecodeError", '"length"'),
+    "not-json": (chat_completion("I think it is offensive"), "JSONDecodeError", '"stop"'),
+    "schema-mismatch": (chat_completion('{"other": 1}'), "ValidationError", '"stop"'),
+    "json-not-object": (chat_completion("[1, 2]"), "ValueError", '"stop"'),
+    "no-text-unknown-finish-reason": (_choice_body({"role": "assistant", "content": None}, "SOME_NEW_REASON"), "ValueError", '"SOME_NEW_REASON"'),
+}
+
+
+@pytest.mark.parametrize("case", sorted(INVALID_OUTPUTS))
+async def test_invalid_output_is_an_answer_that_fails_the_output_schema(tmp_path: Path, case: str) -> None:
+    """The model answered, so the row is done; error_message shows the finish_reason as the platform sent it."""
+    body, error_type, finish_reason = INVALID_OUTPUTS[case]
+    with serve(lambda _: Reply.json(body)) as srv:
+        obs = await _one(tmp_path, _ep(srv.base_url), output_schema=SCHEMA)
+    assert (obs.status, obs.error_class, obs.error_type, obs.is_done) == ("error", "invalid_output", error_type, True)
+    assert f"finish_reason={finish_reason}" in (obs.error_message or ""), obs.error_message
+    assert obs.raw_response == body
+    assert obs.usage == body["usage"]
+
+
+@pytest.mark.parametrize("case", ["truncated-json", "schema-mismatch"])
+async def test_a_resume_does_not_re_ask_for_invalid_output_but_does_for_an_html_200(tmp_path: Path, case: str) -> None:
+    unusable, _, _ = INVALID_OUTPUTS[case]
+    records = [Record(record_id="answered", content="a"), Record(record_id="html", content="h")]
+
+    def responder(req: Any) -> Reply:
+        return Reply.json(unusable) if b'"a"' in req.body else Reply(status=200, body=b"<html>gateway</html>")
+
+    with serve(responder) as srv:
+        first = await buttermilk.collect(records=records, endpoints=[_ep(srv.base_url)], sink=tmp_path / "o.jsonl", output_schema=SCHEMA)
+        again = await buttermilk.collect(records=records, endpoints=[_ep(srv.base_url)], sink=tmp_path / "o.jsonl", output_schema=SCHEMA)
+        assert (sum(b'"a"' in r.body for r in srv.requests), sum(b'"h"' in r.body for r in srv.requests)) == (1, 2)
+        fresh = await buttermilk.collect(
+            records=records, endpoints=[_ep(srv.base_url)], sink=tmp_path / "o.jsonl", output_schema=SCHEMA, backfill=False
+        )
+        assert len(srv.requests) == 5  # --no-backfill collects the unusable answer again
+    assert (first.invalid_output_count, first.error_count) == (1, 1)
+    assert (again.skipped_backfill, again.invalid_output_count, again.error_count) == (1, 0, 1)
+    assert (fresh.invalid_output_count, fresh.error_count) == (1, 1)
+    assert [o.record_id for o in first.read_observations()] == ["answered"]
+
+
+def test_cli_counts_invalid_output_without_exit_2_and_says_how_to_collect_it_again(tmp_path: Path) -> None:
+    unusable, _, _ = INVALID_OUTPUTS["truncated-json"]
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text('{"record_id": "a", "content": "x"}\n', encoding="utf-8")
+    schema = tmp_path / "schema.json"
+    schema.write_text(json.dumps(SCHEMA), encoding="utf-8")
+    with serve(lambda _: Reply.json(unusable)) as srv:
+        cfg = tmp_path / "buttermilk.yaml"
+        cfg.write_text(
+            f"corpus: {corpus}\nsink: {tmp_path / 'o.jsonl'}\noutput_schema: {schema}\nparams: {{temperature: 0.0, max_tokens: 8}}\n"
+            f"endpoints:\n  - {{id: m, model: vendor/m, base_url: '{srv.base_url}'}}\n",
+            encoding="utf-8",
+        )
+        result = CliRunner().invoke(app, ["collect", "--config", str(cfg)])
+    assert result.exit_code == 0, result.output
+    assert "invalid_output=1" in result.output
+    assert "error=0" in result.output
+    assert "max_tokens" in result.output
+    assert "--no-backfill" in result.output
 
 
 async def test_http_endpoint_failures_use_the_same_classes(tmp_path: Path) -> None:
@@ -217,6 +278,8 @@ def test_rows_without_an_error_class_still_load_and_are_not_done() -> None:
     obs = Observation.model_validate(legacy)
     assert (obs.error_class, obs.http_status, obs.response_headers) == (None, None, None)
     assert not obs.is_done
+    # A truncated answer saved before invalid_output existed was invalid_response, and stays retried.
+    assert not Observation.model_validate({**legacy, "error_class": "invalid_response", "error_type": "JSONDecodeError"}).is_done
 
 
 SERVED = {"X-Request-Id": "req-123", "X-Served-Region": "eu-west", "Set-Cookie": "session=abc; HttpOnly"}

@@ -77,15 +77,18 @@ class CollectResult(BaseModel):
     ok_count: int = 0
     # Refused or content-filtered cells: status="error" but done (Observation.is_done), so not in error_count.
     refusal_count: int = 0
+    # Answers that are truncated, not JSON, or fail the output schema: also done, so not in error_count.
+    invalid_output_count: int = 0
     error_count: int = 0
     dry_run: bool = False
     pending_count: int = 0
     _sink: ObservationSink | None = PrivateAttr(default=None)
 
     def read_observations(self, all_existing: bool = False) -> list[Observation]:
-        """Return the done observations (Observation.is_done: ok rows and refusals) from this run or the full sink.
+        """Return the done observations (Observation.is_done: ok, refusal and invalid_output rows) from this run or the full sink.
 
-        A refusal is data: the platform's answer to the request. Filter on ``status == "ok"`` for answers only.
+        Refusals and unusable output are data: the model's answer to the request. Filter on ``status == "ok"`` for
+        parsed answers only.
         """
         if self._sink is None:
             return []
@@ -531,6 +534,7 @@ class _StreamingObservationWriter:
         self.written = 0
         self.ok_count = 0
         self.refusal_count = 0
+        self.invalid_output_count = 0
         self.error_count = 0
 
     async def add(self, obs: Observation) -> None:
@@ -568,7 +572,8 @@ class _StreamingObservationWriter:
             self.uris.append(uri)
             self.written += len(batch)
             self.ok_count += sum(1 for o in batch if o.status == "ok")
-            self.refusal_count += sum(1 for o in batch if o.status == "error" and o.is_done)
+            self.refusal_count += sum(1 for o in batch if o.error_class == "refusal")
+            self.invalid_output_count += sum(1 for o in batch if o.error_class == "invalid_output")
             self.error_count += sum(1 for o in batch if not o.is_done)
 
 
@@ -820,6 +825,7 @@ async def collect(
         skipped_backfill=skipped,
         ok_count=writer.ok_count,
         refusal_count=writer.refusal_count,
+        invalid_output_count=writer.invalid_output_count,
         error_count=writer.error_count,
         dry_run=False,
         pending_count=len(todo),

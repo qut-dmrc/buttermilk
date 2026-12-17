@@ -70,7 +70,7 @@ def collect_cmd(
     """Run or dry-run an observation sweep from buttermilk.yaml.
 
     Exit codes: 0 success; 1 failed before or while collecting (nothing further written);
-    2 finished but some observations have status="error" other than refusals (re-run to backfill them);
+    2 finished but some observations have status="error" other than refusals and invalid_output (re-run to backfill them);
     130 interrupted by SIGINT; 143 terminated by SIGTERM (completed observations are flushed in both cases).
     """
     previous_sigterm = signal.getsignal(signal.SIGTERM)
@@ -103,8 +103,16 @@ def collect_cmd(
     typer.echo(
         f"run_id={result.manifest.run_id} dry_run={result.dry_run} "
         f"pending={result.pending_count} skipped={result.skipped_backfill} "
-        f"ok={result.ok_count} refusal={result.refusal_count} error={result.error_count} sink={result.sink_uri}"
+        f"ok={result.ok_count} refusal={result.refusal_count} invalid_output={result.invalid_output_count} "
+        f"error={result.error_count} sink={result.sink_uri}"
     )
+    if result.invalid_output_count:
+        typer.echo(
+            f"{result.invalid_output_count} answer(s) were truncated, not JSON, or failed the output schema (invalid_output; "
+            "error_message shows the finish_reason). They count as done, so a re-run will not ask again. To collect them again, "
+            "run with --no-backfill, after changing settings such as max_tokens if needed (this re-collects every cell).",
+            err=True,
+        )
     if result.error_count:
         how = "re-run without --no-backfill" if not backfill else "re-run the same command"
         typer.echo(f"{result.error_count} observation(s) recorded status=error; {how} to retry only those cells.", err=True)

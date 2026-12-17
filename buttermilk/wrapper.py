@@ -14,7 +14,7 @@ from typing import Any, Literal, NamedTuple
 import httpx
 from httpx_retries import Retry, RetryTransport
 
-from buttermilk.adapters.openai import OpenAIAdapter, ProviderError, Refusal
+from buttermilk.adapters.openai import InvalidOutput, OpenAIAdapter, ProviderError, Refusal
 from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
 from buttermilk.schemas import (
     ErrorClass,
@@ -96,15 +96,21 @@ def _platform_message(body: dict[str, Any] | list[Any] | str | None) -> str | No
     return body["message"] if isinstance(body.get("message"), str) else None
 
 
+def _classify_2xx(cause: Exception) -> ErrorInfo:
+    """Class a failure on a 2xx body by which step of reading it failed."""
+    if isinstance(cause, ProviderError):
+        return ErrorInfo("provider", cause.code, str(cause), None)
+    if isinstance(cause, Refusal):
+        return ErrorInfo("refusal", cause.signal, str(cause), None)
+    if isinstance(cause, InvalidOutput):  # a chat completion arrived; its content is the model's (unusable) answer
+        return ErrorInfo("invalid_output", type(cause.cause).__name__, str(cause), None)
+    return ErrorInfo("invalid_response", type(cause).__name__, str(cause), None)
+
+
 def classify_error(exc: Exception) -> ErrorInfo:
     """Class a failed call by where it failed (never by message text), keeping the platform's own values."""
     if isinstance(exc, _CapturedWireError):  # a 2xx body arrived
-        cause = exc.cause
-        if isinstance(cause, ProviderError):
-            return ErrorInfo("provider", cause.code, str(cause), None)
-        if isinstance(cause, Refusal):
-            return ErrorInfo("refusal", cause.signal, str(cause), None)
-        return ErrorInfo("invalid_response", type(cause).__name__, str(cause), None)
+        return _classify_2xx(exc.cause)
     if isinstance(exc, httpx.HTTPStatusError):  # httpx's own message adds the URL and hides the platform's
         status = exc.response.status_code
         message = _platform_message(_extract_error_raw_response(exc)) or exc.response.reason_phrase
