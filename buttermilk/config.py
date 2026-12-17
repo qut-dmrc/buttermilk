@@ -575,7 +575,8 @@ def _read_raw_rows_from_uri(uri: str) -> list[dict[str, Any]]:
         inner_lower = lower
 
     if inner_lower.endswith(".jsonl"):
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
+        # Split on "\n" only: splitlines() also splits on U+2028, U+0085 etc., which JSON leaves unescaped inside strings.
+        return [json.loads(line) for line in text.split("\n") if line.strip()]
     if inner_lower.endswith(".json"):
         parsed = json.loads(text)
         if not isinstance(parsed, list):
