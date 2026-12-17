@@ -60,7 +60,9 @@ def _describe_failure(exc: BaseException) -> list[str]:
 @app.command("collect")
 def collect_cmd(
     config: Annotated[Path, typer.Option("--config", "-c", help="Path to buttermilk.yaml")],
-    dry_run: Annotated[bool, typer.Option("--dry-run", help="Validate config, stripping, and backfill without network calls.")] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Validate config, stripping, and backfill without calling endpoints (auth: google fetches a token).")
+    ] = False,
     smoke: Annotated[int | None, typer.Option("--smoke", help="Slice corpus to the first N records.")] = None,
     limit: Annotated[int | None, typer.Option("--limit", help="Maximum records to load.")] = None,
     shard_index: Annotated[int, typer.Option("--shard-index", help="Zero-based shard index.")] = 0,

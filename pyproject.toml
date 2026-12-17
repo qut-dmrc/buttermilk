@@ -49,6 +49,8 @@ dependencies = [
 [project.optional-dependencies]
 s3 = ["s3fs>=2024.6.1"]
 gcs = ["gcsfs>=2024.6.1"]
+# auth: google — application-default login; google-auth renews it through `requests`.
+google = ["google-auth[requests]>=2.29.0"]
 otel = [
   "opentelemetry-sdk>=1.30.0",
   "opentelemetry-exporter-otlp-proto-http>=1.30.0",
@@ -71,6 +73,7 @@ dev = [
 # Local stand-ins used only by the `extras` test marker; install one group alongside its extra.
 test-s3 = ["moto[server]>=5.0.0"]
 test-gcs = []
+test-google = []
 test-otel = []
 
 [project.scripts]

@@ -347,6 +347,9 @@ dependencies = [
 gcs = [
     { name = "gcsfs" },
 ]
+google = [
+    { name = "google-auth", extra = ["requests"] },
+]
 otel = [
     { name = "opentelemetry-exporter-otlp-proto-http" },
     { name = "opentelemetry-sdk" },
@@ -377,6 +380,7 @@ requires-dist = [
     { name = "fsspec", specifier = ">=2024.6.1" },
     { name = "gcsfs", marker = "extra == 'gcs'", specifier = ">=2024.6.1" },
     { name = "genai-prices", specifier = ">=0.4.0,<0.5.0" },
+    { name = "google-auth", extras = ["requests"], marker = "extra == 'google'", specifier = ">=2.29.0" },
     { name = "httpx", specifier = ">=0.27.2,<1.0.0" },
     { name = "httpx-retries", specifier = ">=0.6.0,<0.7" },
     { name = "jinja2", specifier = ">=3.1.4,<4.0.0" },
@@ -391,7 +395,7 @@ requires-dist = [
     { name = "structlog", specifier = ">=24.1.0" },
     { name = "typer", specifier = ">=0.12.0,<1.0.0" },
 ]
-provides-extras = ["s3", "gcs", "otel"]
+provides-extras = ["s3", "gcs", "google", "otel"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -407,6 +411,7 @@ dev = [
     { name = "types-pyyaml", specifier = ">=6.0.12" },
 ]
 test-gcs = []
+test-google = []
 test-otel = []
 test-s3 = [{ name = "moto", extras = ["server"], specifier = ">=5.0.0" }]
 
@@ -1148,6 +1153,11 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/c7/0b/9788e913f2202da49068c27ce821eebcf96319240a89d7bb11f206d6471f/google_auth-2.61.0.tar.gz", hash = "sha256:37f0815967322e8c32b12bf422531e8b637cafdaae0acbb9141117cfe6a96f23", size = 398379, upload-time = "2026-10-07T20:13:14.827Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/1e/68/c2ff6043d93fda69e5c12a834d0be3b3fa6c762e89732160532566be621b/google_auth-2.61.0-py3-none-any.whl", hash = "sha256:ca60266a37475ae68b63bac007272f46094b3d571abe92aded329b6cfb568025", size = 268021, upload-time = "2026-10-07T20:13:13.2Z" },
+]
+
+[package.optional-dependencies]
+requests = [
+    { name = "requests" },
 ]
 
 [[package]]

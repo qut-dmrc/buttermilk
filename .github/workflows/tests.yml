@@ -63,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        extra: [s3, gcs, otel]
+        extra: [s3, gcs, otel, google]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

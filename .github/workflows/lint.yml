@@ -30,7 +30,7 @@ jobs:
           version: "latest"
 
       - name: Install dependencies
-        run: uv sync --locked --no-upgrade --group dev
+        run: uv sync --locked --no-upgrade --group dev --extra google  # so buttermilk/auth.py is type-checked against google-auth
         timeout-minutes: 5
 
       - name: Ruff check
