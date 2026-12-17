@@ -267,6 +267,29 @@ async def test_model_missing_from_price_data_is_null_with_a_warning(
     assert "price_not_found" in capsys.readouterr().err
 
 
+async def test_inexact_library_match_is_priced_with_a_warning_naming_both_models(
+    tmp_path: Path, price_feed: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The library's own rule (starts_with "model-d") prices "model-d-20250101" as model-d: kept, but never silent.
+    ep = _endpoint(model="model-d-20250101", base_url="https://api.vendor.example/v1")
+    res, (obs,) = await _run(tmp_path, _replies(_completion(GEMINI_USAGE, model="model-d-20250101")), ep)
+    assert obs.cost is not None
+    assert obs.cost.source == "calculated"
+    prices = res.manifest.endpoints["ep"].prices
+    assert prices is not None
+    assert (prices.provider, prices.model) == ("vendor", "model-d")
+    warnings = [json.loads(line) for line in capsys.readouterr().err.splitlines() if '"price_matched_inexactly"' in line]
+    assert len(warnings) == 1
+    assert (warnings[0]["model"], warnings[0]["priced_as"]) == ("model-d-20250101", "vendor/model-d")
+
+
+async def test_exact_match_does_not_warn(tmp_path: Path, price_feed: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    await _run(tmp_path, _replies(_completion(GEMINI_USAGE)), _endpoint(model="model-a"))
+    err = capsys.readouterr().err
+    assert "price_matched_inexactly" not in err
+    assert "price_not_found" not in err
+
+
 async def test_publisher_prefixed_id_is_priced_as_that_publishers_model(tmp_path: Path, price_feed: list[str]) -> None:
     # Vertex AI and OpenRouter name models "<publisher>/<model>"; the price data lists "<model>" under the publisher.
     res, (obs,) = await _run(tmp_path, _replies(_completion(GEMINI_USAGE, model="google/model-a")), _endpoint(model="google/model-a"))

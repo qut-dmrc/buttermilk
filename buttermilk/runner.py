@@ -367,6 +367,13 @@ def _plan_cells(
             get_logger(endpoint=ep.id).warning(
                 "price_not_found", model=ep.model, detail="genai-prices has no price for this model and URL; cost will be null"
             )
+        elif not pricing.exact:
+            get_logger(endpoint=ep.id).warning(
+                "price_matched_inexactly",
+                model=ep.model,
+                priced_as=f"{pricing.prices.provider}/{pricing.prices.model}",
+                detail="genai-prices matched this model to another listed model by a pattern; check the price applies",
+            )
         wrapper = ObservableWrapper(
             endpoint_id=ep.id,
             endpoint_kind="llm",

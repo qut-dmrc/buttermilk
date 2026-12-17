@@ -77,6 +77,7 @@ class ModelPricing:
 
     prices: EndpointPrices
     model_price: ModelPrice
+    exact: bool  # False when the library matched the configured id only through a prefix, substring or regex rule
 
 
 def load_price_data(*, refresh: bool) -> tuple[DataSnapshot, PriceData, str | None]:
@@ -103,11 +104,17 @@ def _names(match: MatchLogic, ref: str) -> bool:
     return isinstance(match, ClauseOr) and any(_names(clause, ref) for clause in match.or_)
 
 
+def _exact(info: ModelInfo, ref: str) -> bool:
+    """Whether ``ref`` is the library's id for the model or an alias it declares."""
+    return info.id.lower() == ref.lower() or _names(info.match, ref.lower())
+
+
 def _find(snapshot: DataSnapshot, model: str, url: str) -> tuple[Provider, ModelInfo] | None:
     """The library's match for the whole id at ``url``; failing that, for ``publisher/model`` as that publisher's model.
 
-    The second lookup is accepted only if the library names that exact model: its looser prefix, substring and
-    regex rules would otherwise price an id the data does not list as a different model.
+    The first lookup keeps the library's own rules (dated snapshots usually match only through them). The second
+    is accepted only if the library names that exact model, so an id it does not list never borrows another
+    model's price.
     """
     try:
         return snapshot.find_provider_model(model, None, None, url)
@@ -120,7 +127,7 @@ def _find(snapshot: DataSnapshot, model: str, url: str) -> tuple[Provider, Model
         provider, info = snapshot.find_provider_model(name, None, publisher, None)
     except LookupError:
         return None
-    return (provider, info) if info.id.lower() == name or _names(info.match, name) else None
+    return (provider, info) if _exact(info, name) else None
 
 
 def resolve_pricing(snapshot: DataSnapshot, model: str, url: str, at: datetime) -> ModelPricing | None:
@@ -131,7 +138,8 @@ def resolve_pricing(snapshot: DataSnapshot, model: str, url: str, at: datetime) 
     provider, info = found
     model_price = info.get_prices(at)
     unit_prices = {key: str(value) for key, value in vars(model_price).items() if not key.startswith("_") and value is not None}
-    return ModelPricing(EndpointPrices(provider=provider.id, model=info.id, unit_prices=unit_prices), model_price)
+    exact = _exact(info, model) or _exact(info, model.partition("/")[2])  # the split lookup only accepts exact
+    return ModelPricing(EndpointPrices(provider=provider.id, model=info.id, unit_prices=unit_prices), model_price, exact)
 
 
 def count_tokens(usage: Mapping[str, Any]) -> tuple[Usage | None, str | None]:
