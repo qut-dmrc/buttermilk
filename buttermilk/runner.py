@@ -47,6 +47,7 @@ from buttermilk.config import (
 from buttermilk.cost import load_price_data, resolve_pricing
 from buttermilk.schemas import (
     SCHEMA_VERSION,
+    ContentFilterSettingSent,
     ExecutionEnvMetadata,
     Observation,
     ObservationKey,
@@ -349,7 +350,7 @@ def _plan_cells(
             require_usable_base_url(resolved_base_url, template=ep.base_url, endpoint_id=ep.id)
         on_openrouter = is_openrouter_url(resolved_chat_url or resolved_base_url)
         # Resolved before the manifest and config_hash, which record what is actually sent.
-        ep_params, added_filter = with_default_safety_settings(ep_params, url=resolved_chat_url or resolved_base_url, model=ep.model)
+        ep_params, filter_sent = with_default_safety_settings(ep_params, url=resolved_chat_url or resolved_base_url, model=ep.model)
         effective_provider = (ep.provider if ep.provider is not None else settings.provider) if on_openrouter else None
 
         api_key = resolve_endpoint_api_key(ep)
@@ -400,7 +401,7 @@ def _plan_cells(
             model_or_path=ep.model,
             openrouter_provider=effective_provider.model_dump(exclude_none=True) if effective_provider else None,
             explicit_generation_params=ep_params.model_dump(exclude_none=True),
-            content_filter=added_filter or "none",
+            content_filter_setting_sent=ContentFilterSettingSent.model_validate(filter_sent) if filter_sent else None,
             reference_fields=list(settings.reference_fields),
             operational_policy={
                 "repeats": ep_repeats,
@@ -500,7 +501,6 @@ def _plan_cells(
             model_or_path=wrapper.provider_model_id,
             openrouter_provider=None,
             explicit_generation_params=None,
-            content_filter="none",
             reference_fields=list(effective_wrapper.reference_fields),
             operational_policy={
                 "repeats": w_repeats,
@@ -817,14 +817,14 @@ async def collect(
         dry_run=dry_run,
     )
     for endpoint_id, resolved in manifest_endpoints.items():
-        if resolved.content_filter == "none":
+        if resolved.content_filter_setting_sent is None:
             logger.warning(
-                "no_content_filter_option_set",
+                "no_recognised_content_filter_setting",
                 endpoint=endpoint_id,
                 message=(
-                    "buttermilk set no content-filter option for this endpoint. Any options in params or in the request are sent "
-                    "as written and recorded; buttermilk does not interpret them. Otherwise the platform's own default applies, "
-                    "and buttermilk does not know what it is."
+                    "buttermilk sent no content-filter setting it recognises for this endpoint (content_filter_setting_sent is "
+                    "null). Any options in params or in the request are sent as written and recorded; buttermilk does not "
+                    "interpret them. Otherwise the platform's own default applies, and buttermilk does not know what it is."
                 ),
             )
 

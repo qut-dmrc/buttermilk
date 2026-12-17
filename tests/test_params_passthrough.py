@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Extra params keys reach the request body as written; Gemini on Vertex is sent safety_settings OFF unless params set them."""
+"""Extra params keys reach the request body as written; Gemini on Vertex is sent default safety_settings unless params set them."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 import buttermilk
 from buttermilk import BackoffConfig, GenerationParams, LLMEndpoint, Record
-from buttermilk.adapters.openai import VERTEX_GEMINI_SAFETY_OFF
+from buttermilk.adapters.openai import VERTEX_GEMINI_SAFETY_DEFAULT
 from tests.wire_server import Reply, chat_completion, serve
 
 pytestmark = pytest.mark.anyio
@@ -49,11 +49,16 @@ async def _sent(tmp_path: Path, *, model: str, vertex: bool, **params: Any) -> t
 
 async def test_gemini_on_vertex_is_sent_safety_settings_off_by_default_and_records_them(tmp_path: Path) -> None:
     body, res = await _sent(tmp_path, model="google/gemini-2.5-flash", vertex=True)
-    assert body["extra_body"] == {"google": {"safety_settings": VERTEX_GEMINI_SAFETY_OFF}}
+    assert body["extra_body"] == {"google": {"safety_settings": VERTEX_GEMINI_SAFETY_DEFAULT}}
+    assert {s["threshold"] for s in body["extra_body"]["google"]["safety_settings"]} == {"BLOCK_NONE"}
+    assert len(body["extra_body"]["google"]["safety_settings"]) == 4
     assert "google" not in body
     assert "safety_settings" not in body
     assert res.manifest.endpoints["m"].explicit_generation_params["extra_body"] == body["extra_body"]
-    assert res.manifest.endpoints["m"].content_filter == {"extra_body": body["extra_body"]}
+    assert res.manifest.model_dump(mode="json")["endpoints"]["m"]["content_filter_setting_sent"] == {
+        "source": "buttermilk_default",
+        "setting": {"extra_body": body["extra_body"]},
+    }
 
 
 @pytest.mark.parametrize(
@@ -68,13 +73,13 @@ async def test_researcher_safety_settings_replace_the_default(tmp_path: Path, pa
     assert ("extra_body" in body) == ("extra_body" in params)  # ours is not added beside theirs
     recorded = res.manifest.endpoints["m"].explicit_generation_params
     assert {k: recorded[k] for k in params} == params
-    assert res.manifest.endpoints["m"].content_filter == "none"  # buttermilk added nothing; theirs is in params
+    assert res.manifest.model_dump(mode="json")["endpoints"]["m"]["content_filter_setting_sent"] == {"source": "params", "setting": params}
 
 
 async def test_other_google_options_are_kept_beside_the_default(tmp_path: Path) -> None:
     thinking = {"thinking_config": {"thinking_budget": 0}}
     body, _ = await _sent(tmp_path, model="google/gemini-2.5-flash", vertex=True, extra_body={"google": thinking})
-    assert body["extra_body"]["google"] == {**thinking, "safety_settings": VERTEX_GEMINI_SAFETY_OFF}
+    assert body["extra_body"]["google"] == {**thinking, "safety_settings": VERTEX_GEMINI_SAFETY_DEFAULT}
 
 
 async def test_non_gemini_model_on_vertex_gets_no_default(tmp_path: Path) -> None:
@@ -111,18 +116,27 @@ async def test_extras_change_config_hash_only_when_present(tmp_path: Path) -> No
     assert await config_hash(verbosity="low") != await config_hash()
 
 
-async def test_endpoint_with_no_filter_option_from_buttermilk_is_recorded_and_warned_in_dry_run(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+async def test_content_filter_setting_sent_names_its_source_and_only_unknown_ones_warn(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     gemini_vertex = LLMEndpoint(id="g", model="google/gemini-2.5-flash", chat_url=VERTEX_URL, params=GenerationParams(temperature=0.0, max_tokens=8))
+    theirs = LLMEndpoint(
+        id="t",
+        model="google/gemini-2.5-flash",
+        chat_url=VERTEX_URL,
+        params=GenerationParams.model_validate({"temperature": 0.0, "max_tokens": 8, "google": {"safety_settings": BLOCK_HIGH}}),
+    )
     other = LLMEndpoint(id="o", model="vendor/m", base_url="http://127.0.0.1:9", params=GenerationParams(temperature=0.0, max_tokens=8))
     res = await buttermilk.collect(
-        records=[Record(record_id="r1", content="x")], endpoints=[gemini_vertex, other], sink=tmp_path / "o.jsonl", dry_run=True
+        records=[Record(record_id="r1", content="x")], endpoints=[gemini_vertex, theirs, other], sink=tmp_path / "o.jsonl", dry_run=True
     )
-    assert res.manifest.endpoints["g"].content_filter == {"extra_body": {"google": {"safety_settings": VERTEX_GEMINI_SAFETY_OFF}}}
-    assert res.manifest.endpoints["o"].content_filter == "none"
-    warnings = [json.loads(line) for line in capsys.readouterr().err.splitlines() if "no_content_filter_option_set" in line]
-    assert [w["endpoint"] for w in warnings] == ["o"]
+    recorded = res.manifest.model_dump(mode="json")["endpoints"]
+    assert recorded["g"]["content_filter_setting_sent"] == {
+        "source": "buttermilk_default",
+        "setting": {"extra_body": {"google": {"safety_settings": VERTEX_GEMINI_SAFETY_DEFAULT}}},
+    }
+    assert recorded["t"]["content_filter_setting_sent"] == {"source": "params", "setting": {"google": {"safety_settings": BLOCK_HIGH}}}
+    assert recorded["o"]["content_filter_setting_sent"] is None
+    warnings = [json.loads(line) for line in capsys.readouterr().err.splitlines() if "no_recognised_content_filter_setting" in line]
+    assert [w["endpoint"] for w in warnings] == ["o"]  # not for the buttermilk default, nor for the researcher's own setting
     assert warnings[0]["level"] == "warning"
     assert "platform's own default applies" in warnings[0]["message"]
 

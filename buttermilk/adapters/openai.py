@@ -17,26 +17,35 @@ from buttermilk.config import GenerationParams, LLMEndpoint, OpenRouterProviderC
 from buttermilk.schemas import ContentPart, Record, RunManifest, assert_no_reference_fields
 
 # Sent to a google/ model on a Vertex AI host unless params already set safety_settings (under google or extra_body.google).
-VERTEX_GEMINI_SAFETY_OFF: list[dict[str, str]] = [
-    {"category": category, "threshold": "OFF"}
+VERTEX_GEMINI_SAFETY_DEFAULT: list[dict[str, str]] = [
+    {"category": category, "threshold": "BLOCK_NONE"}
     for category in ("HARM_CATEGORY_SEXUALLY_EXPLICIT", "HARM_CATEGORY_HATE_SPEECH", "HARM_CATEGORY_HARASSMENT", "HARM_CATEGORY_DANGEROUS_CONTENT")
 ]
 
 
 def with_default_safety_settings(params: GenerationParams, *, url: str, model: str) -> tuple[GenerationParams, dict[str, Any] | None]:
-    """Add VERTEX_GEMINI_SAFETY_OFF for a google/ model on a Vertex AI host, unless params set safety_settings already.
+    """Add VERTEX_GEMINI_SAFETY_DEFAULT for a google/ model on a Vertex AI host, unless params set safety_settings already.
 
-    Returns the params to send and the option buttermilk added (None if it added none). Fails if it cannot be added.
+    Returns the params to send and the content-filter setting sent, as {"source", "setting"}: "params" when the
+    researcher set safety_settings there, "buttermilk_default" when buttermilk added them. None when buttermilk sent no
+    setting it recognises. Fails if the default cannot be added.
     """
     host = (urlparse(url).hostname or "").lower()
     on_vertex = host == "aiplatform.googleapis.com" or host.endswith("-aiplatform.googleapis.com")
     if not (on_vertex and model.startswith("google/")):
         return params, None
     extras = copy.deepcopy(params.model_extra or {})
-    top_level = extras.get("google")
+    top_level, extra_body = extras.get("google"), extras.get("extra_body")
+    nested = extra_body.get("google") if isinstance(extra_body, dict) else None
+    theirs: dict[str, Any] = {}
     if isinstance(top_level, dict) and "safety_settings" in top_level:
-        return params, None
-    extra_body = extras.setdefault("extra_body", {})
+        theirs["google"] = {"safety_settings": top_level["safety_settings"]}
+    if isinstance(nested, dict) and "safety_settings" in nested:
+        theirs["extra_body"] = {"google": {"safety_settings": nested["safety_settings"]}}
+    if theirs:
+        return params, {"source": "params", "setting": theirs}
+    if extra_body is None:
+        extra_body = extras["extra_body"] = {}
     google = extra_body.setdefault("google", {}) if isinstance(extra_body, dict) else None
     if not isinstance(google, dict):
         msg = (
@@ -44,11 +53,9 @@ def with_default_safety_settings(params: GenerationParams, *, url: str, model: s
             "Fix them, or set safety_settings yourself under google or extra_body.google."
         )
         raise ValueError(msg)
-    if "safety_settings" in google:
-        return params, None
-    google["safety_settings"] = copy.deepcopy(VERTEX_GEMINI_SAFETY_OFF)
-    added = {"extra_body": {"google": {"safety_settings": copy.deepcopy(VERTEX_GEMINI_SAFETY_OFF)}}}
-    return GenerationParams.model_validate({**params.model_dump(exclude_none=True), **extras}), added
+    google["safety_settings"] = copy.deepcopy(VERTEX_GEMINI_SAFETY_DEFAULT)
+    sent = {"source": "buttermilk_default", "setting": {"extra_body": {"google": {"safety_settings": copy.deepcopy(VERTEX_GEMINI_SAFETY_DEFAULT)}}}}
+    return GenerationParams.model_validate({**params.model_dump(exclude_none=True), **extras}), sent
 
 
 class ParsedResponse(BaseModel):
