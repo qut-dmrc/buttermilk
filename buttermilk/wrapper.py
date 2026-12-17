@@ -21,7 +21,7 @@ import httpx
 from httpx_retries import Retry, RetryTransport
 
 from buttermilk.adapters.openai import InvalidOutput, OpenAIAdapter, ProviderError, Refusal
-from buttermilk.auth import LoginExpiredError, resolve_auth
+from buttermilk.auth import GoogleAuth, LoginExpiredError, resolve_auth
 from buttermilk.config import BackoffConfig, placeholder_values, redact, require_clean_credential, resolve_env_placeholders
 from buttermilk.cost import ModelPricing, observation_cost
 from buttermilk.schemas import (
@@ -70,7 +70,12 @@ class _CallLog:
     """Every request and try one observation makes, noted by _RecordingTransport and _Retry as they happen."""
 
     logger: Any
-    secrets: dict[str, str]
+    secret_values: Callable[[], dict[str, str]]  # asked each time: a login's token may be renewed during the call
+
+    @property
+    def secrets(self) -> dict[str, str]:
+        return self.secret_values()
+
     tries: int = 0
     requests: list[SentRequest] = field(default_factory=list)
     failed: list[FailedAttempt] = field(default_factory=list)
@@ -421,8 +426,9 @@ class ObservableWrapper:
             self._extra_redactions.setdefault("[api_key]", api_key)
 
     def secret_values(self) -> dict[str, str]:
-        """Every resolved value of a ${VAR} in base_url or headers, plus the api_key, keyed by a printable label."""
-        return {**placeholder_values([self.base_url, self.headers]), **self._extra_redactions}
+        """Every resolved value of a ${VAR} in base_url or headers, the api_key and a login's tokens, keyed by a printable label."""
+        tokens = self.auth.secrets() if isinstance(self.auth, GoogleAuth) else {}
+        return {**placeholder_values([self.base_url, self.headers]), **self._extra_redactions, **tokens}
 
     def resolve_runtime_headers(self) -> dict[str, str]:
         """Resolve header ${ENV_VAR} placeholders ephemerally in memory."""
@@ -621,7 +627,7 @@ class ObservableWrapper:
         logger = get_logger(run_id=manifest.run_id, endpoint=self.endpoint_id)
 
         t0 = time.monotonic()
-        log = _CallLog(logger=logger.bind(record_id=record.record_id), secrets=self.secret_values())
+        log = _CallLog(logger=logger.bind(record_id=record.record_id), secret_values=self.secret_values)
         log_token = _CALL_LOG.set(log)
         owns_client = client is None
         active_client = client or build_http_client(headers=resolved_headers, policy=policy, concurrency=1, auth=self.auth)

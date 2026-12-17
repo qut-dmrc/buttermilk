@@ -38,6 +38,11 @@ class GoogleAuth(httpx.Auth):
         self._credentials = credentials
         self._scopes = scopes
         self._lock = anyio.Lock()
+        self._issued: dict[str, None] = {}  # every token, in order of use, this login has used, redacted wherever buttermilk redacts secrets
+
+    def secrets(self) -> dict[str, str]:
+        """The tokens this login has used, keyed by a printable label, for redaction."""
+        return {f"[google_access_token_{n}]": token for n, token in enumerate(self._issued)}
 
     def _load(self) -> tuple[Any, Any, Any]:
         try:
@@ -62,7 +67,8 @@ class GoogleAuth(httpx.Auth):
         the token server cannot be reached.
         """
         async with self._lock:  # one renewal at a time; calls waiting here then reuse the renewed token
-            credentials, request, errors = self._load()
+            # google.auth.default() may probe the metadata server, so it runs in a worker thread, as renewal does.
+            credentials, request, errors = await anyio.to_thread.run_sync(self._load) if self._credentials is None else self._load()
             if not credentials.valid or credentials.token == rejected:
                 try:
                     await anyio.to_thread.run_sync(credentials.refresh, request())
@@ -75,6 +81,7 @@ class GoogleAuth(httpx.Auth):
                         raise RenewalUnreachable(msg) from exc
                     msg = f"The Google login could not be renewed ({exc}). {_RENEW_HINT}"
                     raise LoginExpiredError(msg) from exc
+            self._issued.setdefault(str(credentials.token))
             return str(credentials.token)
 
     async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:

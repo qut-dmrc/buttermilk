@@ -181,6 +181,29 @@ async def test_a_single_401_renews_once_and_retries(tmp_path: Path, tokens: tupl
     assert [a.http_status for a in obs.failed_attempts or []] == [401]
 
 
+async def test_a_token_the_platform_echoes_is_redacted_in_logs_and_error_message(
+    tmp_path: Path, tokens: tuple[TokenServer, WireServer], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, token_server = tokens
+
+    def platform(request: WireRequest) -> Reply:
+        token = (_bearer(request) or "").removeprefix("Bearer ")
+        if token == "tok-1":  # refused, echoing the token; renewal follows
+            return Reply.json({"error": {"code": 401, "message": f"Invalid credentials: {token}"}}, status=401)
+        return Reply.json({"error": {"code": 400, "message": f"Bad request for {token}"}}, status=400)
+
+    with serve(platform) as srv:
+        ep = _endpoint(srv.base_url, GoogleAuth(_credentials(token_server)))
+        await buttermilk.collect(records=[Record(record_id="r1", content="hi")], endpoints=[ep], sink=tmp_path / "o.jsonl")
+    (obs,) = _rows(tmp_path)
+    assert (obs.status, obs.http_status) == ("error", 400)
+    assert obs.error_message == "Bad request for [google_access_token_1]"
+    logged = [line for line in capsys.readouterr().err.splitlines() if '"attempt_failed"' in line]
+    assert len(logged) == 2
+    assert "Invalid credentials: [google_access_token_0]" in logged[0]
+    assert "tok-" not in "".join(logged)
+
+
 async def test_a_401_after_renewal_stops_the_run_keeps_finished_rows_and_resumes(
     tmp_path: Path, tokens: tuple[TokenServer, WireServer], capsys: pytest.CaptureFixture[str]
 ) -> None:
