@@ -344,7 +344,7 @@ class RunManifest(BaseModel):
 
 
 # Where a call failed, which is always known; never read from message text. See classify_error in wrapper.py.
-ErrorClass = Literal["connection", "http", "provider", "refusal", "invalid_response", "other"]
+ErrorClass = Literal["connection", "http", "provider", "refusal", "invalid_output", "invalid_response", "other"]
 
 
 class Observation(BaseModel):
@@ -425,8 +425,12 @@ class Observation(BaseModel):
 
     @property
     def is_done(self) -> bool:
-        """True for a cell a resume must not ask again: an answer, or the platform's refusal to give one."""
-        return self.status == "ok" or self.error_class == "refusal"
+        """True for a cell a resume must not ask again: we got the model's answer (ok, refusal, or unusable output).
+
+        Re-asking only those that failed to parse would select which answers are kept, so only failures that did not
+        reach the model's answer (connection, http, provider, invalid_response, other) are retried.
+        """
+        return self.status == "ok" or self.error_class in ("refusal", "invalid_output")
 
     @property
     def backfill_key(self) -> ObservationKey:
