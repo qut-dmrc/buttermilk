@@ -7,7 +7,7 @@ body:
       value: |
         Questions and design discussions are very welcome — especially for research methodology, configuration patterns, and "is this the right shape?" conversations.
 
-        For quick how-do-I questions, also check the [README](https://github.com/qut-dmrc/buttermilk#readme) and `examples/`.
+        For quick how-do-I questions, also check the [README](https://github.com/qut-dmrc/buttermilk#readme).
 
   - type: textarea
     id: question

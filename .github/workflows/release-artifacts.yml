@@ -1,14 +1,9 @@
-name: Publish to PyPI
+name: Build and attach release artifacts
 
 on:
   release:
     types: [published]
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Build and validate only — do not publish."
-        type: boolean
-        default: true
+  workflow_dispatch: # build and validate only; nothing is attached
 
 permissions:
   contents: read
@@ -20,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # setuptools_scm needs full history for version
+          fetch-depth: 0 # setuptools_scm needs full history for version
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -43,33 +38,13 @@ jobs:
           name: dist
           path: dist/
 
-  publish:
-    name: Publish to PyPI
-    needs: build
-    runs-on: ubuntu-latest
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
-    environment:
-      name: pypi
-      url: https://pypi.org/p/buttermilk
-    permissions:
-      id-token: write  # required for trusted publishing (OIDC)
-    steps:
-      - name: Download artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: dist
-          path: dist/
-
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-
   attach-to-release:
     name: Attach wheel + sdist to GitHub Release
     needs: build
     runs-on: ubuntu-latest
     if: github.event_name == 'release'
     permissions:
-      contents: write  # required to upload release assets
+      contents: write # required to upload release assets
     steps:
       - name: Download artifacts
         uses: actions/download-artifact@v4

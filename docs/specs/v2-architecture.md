@@ -46,7 +46,7 @@ flowchart LR
 - **Python-First Entrypoint and Single Flat Config**: `buttermilk.collect(...)` paired with one flat `$schema`-validated `buttermilk.yaml` (`extra="forbid"`, `${ENV_VAR}` interpolation, ephemeral env/OIDC secrets, zero disk secret caches).
 - **Universal `fsspec` JSONL Storage & Optional `[dlt]`**: Core writes append-only `.jsonl` / `.jsonl.gz` observation envelopes and immutable `RunManifest` artifacts via `fsspec` (`file://`, `s3://` + `endpoint_url` for AWS S3/Cloudflare R2/B2/MinIO via `[s3]`, `gs://` via `[gcs]`, `az://`, `hf://`). Optional `[dlt]` (`raw_response` typed as `data_type="json"`) supports SQL warehouses and declarative `rest_api` pagination.
 - **Vendor-Neutral Observability**: Core depends only on `opentelemetry-api` + `structlog` JSON logging (`run_id`, `endpoint`, `record_id`, `record_hashes`), exporting standard OTLP spans to any collector via optional `[otel]` and `OTEL_EXPORTER_OTLP_ENDPOINT`.
-- **External Tools and Study Starter**: Optional `[mcp]` extra for out-of-process MCP (`2026-07-28`) servers (`stdio` or Streamable HTTP), plus a plain self-contained `examples/study-starter/` directory (no cross-repo Copier fragments).
+- **External Tools**: Optional `[mcp]` extra for out-of-process MCP (`2026-07-28`) servers (`stdio` or Streamable HTTP).
 
 ### Out of Scope (Zero-Compatibility Cuts and Deferrals)
 
@@ -59,7 +59,7 @@ flowchart LR
 
 ## Zero-Compat v2 Core Interfaces
 
-Interfaces below are declarative v2.0 contracts. Implementation replaces 0.x modules cleanly without compatibility wrappers for legacy `Agent`/`Orchestrator`/`LiteLLMWrapper` classes. Full `CollectConfig` model schemas and `collect(...)` / `http_endpoint(...)` / `load_records(...)` signatures live in [`connectors-and-study-template.md`](connectors-and-study-template.md).
+Interfaces below are declarative v2.0 contracts. Implementation replaces 0.x modules cleanly without compatibility wrappers for legacy `Agent`/`Orchestrator`/`LiteLLMWrapper` classes. Full `CollectConfig` model schemas and `collect(...)` / `http_endpoint(...)` / `load_records(...)` signatures live in [`connectors-and-configuration.md`](connectors-and-configuration.md).
 
 ```python
 class ObservableWrapper(Protocol):

@@ -1,4 +1,4 @@
-# Connectors, Configuration, and Study Starter Specification
+# Connectors and Configuration Specification
 
 - **Status**: Target Specification (v2.0)
 
@@ -366,30 +366,12 @@ External interactive data sources and bibliographic tools MUST NOT live inside `
 - When the optional `[mcp]` extra is installed, Buttermilk connects to out-of-process **Model Context Protocol (`2026-07-28` specification)** servers over `stdio` or **Streamable HTTP** transports declared in `buttermilk.yaml`.
 - Zotero workflows migrate completely out of core (`libs/zotero.py` removed) to external MCP servers such as `zotero-mcp` invoked during corpus preparation or via `[mcp]`.
 
-## Study Starter (`examples/study-starter/`)
-
-Rather than maintaining cross-repo Copier fragments, `buttermilk` ships a plain, self-contained `examples/study-starter/` directory inside this repository:
-
-```text
-examples/study-starter/
-├── pyproject.toml                 # Pins buttermilk>=2.0,<3.0 (plus optional [s3]/[gcs]/[otel]/[dlt]/[mcp]) + study analytics
-├── uv.lock                        # Locked environment hashed into RunManifest.uv_lock_hash
-├── .env.example                   # Documents required runtime API keys / OIDC env vars (no secrets committed)
-├── buttermilk.yaml                # Single flat $schema-validated config (extra="forbid")
-├── run.py                         # Python-first buttermilk.collect(...) example entrypoint
-├── prompts/                       # Versioned templates (static leading system block first) + optional JSON schema
-├── corpus/                        # Immutable raw/prepared inputs + isolated reference_fields (stripped pre-call)
-├── observations/                  # Append-only .jsonl / .jsonl.gz envelopes + manifests/
-├── dbt/                           # Study-owned validity checks, ground-truth joins, aggregation marts
-└── analysis/                      # Study-owned IRR, statistical models, figures
-```
-
 ## Verifiable Acceptance Criteria
 
 - **Draft 2020-12 JSON Schema & Strict Keys**: `CollectConfig.model_json_schema()` plus `"$schema"` injection emits a valid Draft 2020-12 `schemas/buttermilk.schema.json` with `"additionalProperties": false` on root and all object `$defs` (`LLMEndpoint`, `CorpusConfig`, `SinkConfig`, `GenerationParams`, `BackoffConfig`, `OpenRouterProviderConfig`, `MCPServerConfig`); unknown keys fail both JSON Schema validation and `CollectConfig` (`extra="forbid"`).
 - **Strict `${ENV_VAR}` & LLM Parameter Enforcement**: Unresolved `${ENV_VAR}` placeholders, default/expression syntax (`${VAR:-default}`, `${{ ... }}`), and `LLMEndpoint` entries lacking top-level or endpoint-level `GenerationParams` (`temperature`, `max_tokens`) fail loudly before any API call (after Python override merging and only for active endpoints/sinks).
 - **COTS/REST `http_endpoint` Isolation**: Sweeps pairing `buttermilk.yaml` `LLMEndpoint` lists with `buttermilk.http_endpoint(..., endpoint_kind="cots" | "rest")` wrappers execute each COTS/REST wrapper strictly per `(record, repeat)` with per-endpoint `repeats`/`concurrency`/`backoff` overrides without multiplying over LLM `prompts` or `criteria` (`Observation.request_hash = None`, `Observation.criterion = None`).
 - **Zero Secret Persistence**: Running sweeps with env or OIDC credentials creates zero files under `~/.cache/buttermilk/models/` and writes zero secret values into `RunManifest` or `Observation` outputs.
-- **Storage Parity**: Running the same study starter against `file://`, `[s3]` (`s3://` + `endpoint_url`), and `[gcs]` (`gs://`) produces identical `Observation` JSONL envelopes and `RunManifest` records differing only in storage URIs.
+- **Storage Parity**: Running the same study configuration against `file://`, `[s3]` (`s3://` + `endpoint_url`), and `[gcs]` (`gs://`) produces identical `Observation` JSONL envelopes and `RunManifest` records differing only in storage URIs.
 - **MCP Isolation**: Removing Zotero credentials or `[mcp]` does not prevent `buttermilk` installation or core unit tests from passing (`ZOTERO_LIBRARY_ID="0"` CI workarounds eliminated); Zotero access activates only when `[mcp]` and an external `zotero-mcp` server are configured.
-- **Starter Readiness**: Copying `examples/study-starter/` runs `--dry-run` and `--smoke 2` cleanly via `uv run` with zero hardcoded cloud defaults.
+- **Dry-Run and Smoke Readiness**: In a project that installs buttermilk from a git tag, `uv run buttermilk collect --config buttermilk.yaml` runs `--dry-run` and `--smoke 2` cleanly with zero hardcoded cloud defaults.
