@@ -44,6 +44,16 @@ FEED = [
         "api_pattern": r"https://(api\.)?openrouter\.ai",
         "models": [{"id": "vendor/model-c", "match": {"equals": "vendor/model-c"}, "prices": {"input_mtok": "3", "output_mtok": "15"}}],
     },
+    {
+        # Matches loosely, as many real entries do: anything starting "model-d" (or containing "model-e").
+        "id": "vendor",
+        "name": "Vendor",
+        "api_pattern": r"https://api\.vendor\.example",
+        "models": [
+            {"id": "model-d", "match": {"starts_with": "model-d"}, "prices": {"input_mtok": "2", "output_mtok": "8"}},
+            {"id": "model-e-1", "match": {"or": [{"equals": "model-e"}, {"contains": "model-e"}]}, "prices": {"input_mtok": "1", "output_mtok": "1"}},
+        ],
+    },
 ]
 
 GEMINI_USAGE = {
@@ -257,11 +267,48 @@ async def test_model_missing_from_price_data_is_null_with_a_warning(
     assert "price_not_found" in capsys.readouterr().err
 
 
-async def test_publisher_prefixed_id_the_library_does_not_match_is_not_priced(tmp_path: Path, price_feed: list[str]) -> None:
-    # Vertex AI wants "google/<model>"; if the price data has only "<model>", buttermilk does not guess.
-    _, (obs,) = await _run(tmp_path, _replies(_completion(GEMINI_USAGE, model="google/model-a")), _endpoint(model="google/model-a"))
+async def test_publisher_prefixed_id_is_priced_as_that_publishers_model(tmp_path: Path, price_feed: list[str]) -> None:
+    # Vertex AI and OpenRouter name models "<publisher>/<model>"; the price data lists "<model>" under the publisher.
+    res, (obs,) = await _run(tmp_path, _replies(_completion(GEMINI_USAGE, model="google/model-a")), _endpoint(model="google/model-a"))
     assert obs.cost is not None
-    assert obs.cost.reason == "price_not_found"
+    assert (obs.cost.input_usd, obs.cost.output_usd, obs.cost.total_usd) == GEMINI_COST
+    prices = res.manifest.endpoints["ep"].prices
+    assert prices is not None
+    assert (prices.provider, prices.model) == ("google", "model-a")
+
+
+async def test_whole_id_is_tried_before_splitting(tmp_path: Path, price_feed: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    ep = _endpoint(model="vendor/model-c", base_url=OPENROUTER)
+    res, _ = await _run(tmp_path, _replies(_completion({"prompt_tokens": 1000, "completion_tokens": 0, "total_tokens": 1000})), ep)
+    prices = res.manifest.endpoints["ep"].prices
+    assert prices is not None
+    assert (prices.provider, prices.model) == ("openrouter", "vendor/model-c")
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "google/model-a-lite",  # a suffix on a known model
+        "google/model-z",  # a real publisher, an invented model
+        "nopub/model-a",  # an unknown publisher
+        "vendor/model-d-mini",  # the library's own rule (starts_with "model-d") would match this
+        "vendor/new-model-e-x",  # ... and contains "model-e" this
+        "google/model-a/extra",  # split on the first slash only: "model-a/extra" is not "model-a"
+    ],
+)
+async def test_split_lookup_never_lends_another_models_price(tmp_path: Path, price_feed: list[str], model: str) -> None:
+    res, (obs,) = await _run(tmp_path, _replies(_completion(GEMINI_USAGE, model=model)), _endpoint(model=model))
+    assert obs.cost is not None
+    assert (obs.cost.total_usd, obs.cost.reason) == (None, "price_not_found")
+    assert res.manifest.endpoints["ep"].prices is None
+
+
+async def test_split_lookup_accepts_an_exact_alias(tmp_path: Path, price_feed: list[str]) -> None:
+    res, _ = await _run(tmp_path, _replies(_completion(GEMINI_USAGE, model="vendor/model-e")), _endpoint(model="vendor/model-e"))
+    prices = res.manifest.endpoints["ep"].prices
+    assert prices is not None
+    assert (prices.provider, prices.model) == ("vendor", "model-e-1")
 
 
 async def test_server_the_price_data_does_not_know_is_not_priced(tmp_path: Path, price_feed: list[str]) -> None:

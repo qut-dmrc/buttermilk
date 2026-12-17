@@ -26,7 +26,7 @@ from typing import Annotated, Any, Literal
 
 from genai_prices import Usage
 from genai_prices.data_snapshot import DataSnapshot, get_snapshot
-from genai_prices.types import ModelPrice
+from genai_prices.types import ClauseEquals, ClauseOr, MatchLogic, ModelInfo, ModelPrice, Provider
 from genai_prices.update_prices import UpdatePrices
 from pydantic import BaseModel, ConfigDict, PlainSerializer
 
@@ -96,12 +96,39 @@ def load_price_data(*, refresh: bool) -> tuple[DataSnapshot, PriceData, str | No
     return snapshot, PriceData(version=version, data="downloaded" if snapshot.from_auto_update else "bundled"), failure
 
 
-def resolve_pricing(snapshot: DataSnapshot, model: str, url: str, at: datetime) -> ModelPricing | None:
-    """The library's prices for ``model`` at the provider ``url`` identifies, or None if it has none."""
+def _names(match: MatchLogic, ref: str) -> bool:
+    """Whether the library's match rule names ``ref`` exactly (an ``equals`` clause), ignoring its looser rules."""
+    if isinstance(match, ClauseEquals):
+        return match.equals.lower() == ref
+    return isinstance(match, ClauseOr) and any(_names(clause, ref) for clause in match.or_)
+
+
+def _find(snapshot: DataSnapshot, model: str, url: str) -> tuple[Provider, ModelInfo] | None:
+    """The library's match for the whole id at ``url``; failing that, for ``publisher/model`` as that publisher's model.
+
+    The second lookup is accepted only if the library names that exact model: its looser prefix, substring and
+    regex rules would otherwise price an id the data does not list as a different model.
+    """
     try:
-        provider, info = snapshot.find_provider_model(model, None, None, url)
+        return snapshot.find_provider_model(model, None, None, url)
+    except LookupError:
+        pass
+    publisher, _, name = model.lower().partition("/")
+    if not (publisher and name):
+        return None
+    try:
+        provider, info = snapshot.find_provider_model(name, None, publisher, None)
     except LookupError:
         return None
+    return (provider, info) if info.id.lower() == name or _names(info.match, name) else None
+
+
+def resolve_pricing(snapshot: DataSnapshot, model: str, url: str, at: datetime) -> ModelPricing | None:
+    """The library's prices for ``model`` (at the provider ``url`` identifies, or its publisher), or None."""
+    found = _find(snapshot, model, url)
+    if found is None:
+        return None
+    provider, info = found
     model_price = info.get_prices(at)
     unit_prices = {key: str(value) for key, value in vars(model_price).items() if not key.startswith("_") and value is not None}
     return ModelPricing(EndpointPrices(provider=provider.id, model=info.id, unit_prices=unit_prices), model_price)
