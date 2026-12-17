@@ -831,7 +831,8 @@ async def collect(
     )
     started_at = datetime.now(tz=UTC)
     has_llm = bool(settings.llm_endpoints)
-    # A live run downloads current prices once; a dry run makes no network calls and uses the bundled data.
+    # A live run downloads current prices once; a dry run uses the bundled data (its only network call is an auth: google
+    # login fetching its first token).
     price_snapshot, price_data, refresh_failure = await anyio.to_thread.run_sync(lambda: load_price_data(refresh=has_llm and not dry_run))
     if refresh_failure is not None:
         get_logger().warning("price_refresh_failed", error=refresh_failure, using=price_data.data)
