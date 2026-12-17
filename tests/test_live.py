@@ -91,4 +91,8 @@ async def test_live_completion_capture_and_reference_isolation(tmp_path: Path) -
         assert isinstance(obs.raw_response, dict)
         assert obs.raw_response.get("choices")
         assert obs.usage == obs.raw_response.get("usage")
+        # Real usage shapes must read cleanly into token counts.
+        assert obs.tokens is not None, obs.usage
+        assert obs.cost is not None
+        assert obs.cost.reason not in {"usage_unreadable", "usage_inconsistent"}, obs.usage
         assert os.environ["BM_LIVE_TOKEN"] not in obs.model_dump_json()

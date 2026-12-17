@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -30,13 +31,17 @@ print(json.dumps({"ok": res.ok_count, "version": buttermilk.__version__}))
 
 @pytest.mark.skipif(shutil.which("uv") is None, reason="uv is required to build and install the wheel")
 def test_wheel_installs_and_runs_in_clean_venv_without_extras(tmp_path: Path) -> None:
+    # uv needs the package index; only the collection below must stay offline (conftest routes HTTPS nowhere).
+    online = {k: v for k, v in os.environ.items() if k.upper() not in {"HTTPS_PROXY", "NO_PROXY"}}
     dist = tmp_path / "dist"
-    subprocess.run(["uv", "build", "--wheel", "--out-dir", str(dist)], cwd=REPO_ROOT, check=True, capture_output=True)
+    subprocess.run(["uv", "build", "--wheel", "--out-dir", str(dist)], cwd=REPO_ROOT, check=True, capture_output=True, env=online)
     (wheel,) = dist.glob("buttermilk-*.whl")
     venv = tmp_path / "venv"
-    subprocess.run(["uv", "venv", "--python", f"{sys.version_info.major}.{sys.version_info.minor}", str(venv)], check=True, capture_output=True)
+    subprocess.run(
+        ["uv", "venv", "--python", f"{sys.version_info.major}.{sys.version_info.minor}", str(venv)], check=True, capture_output=True, env=online
+    )
     py = venv / "bin" / "python"
-    subprocess.run(["uv", "pip", "install", "--python", str(py), str(wheel)], check=True, capture_output=True)
+    subprocess.run(["uv", "pip", "install", "--python", str(py), str(wheel)], check=True, capture_output=True, env=online)
 
     cli = subprocess.run([str(venv / "bin" / "buttermilk"), "schema"], capture_output=True, text=True, check=True)
     assert json.loads(cli.stdout)["$schema"] == "https://json-schema.org/draft/2020-12/schema"
