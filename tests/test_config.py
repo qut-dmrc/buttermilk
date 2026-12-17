@@ -29,7 +29,9 @@ def test_archetype_configs_validate_against_pydantic_and_exported_schema(tmp_pat
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert schema["additionalProperties"] is False
     for def_name, def_schema in schema.get("$defs", {}).items():
-        if def_schema.get("type") == "object":
+        if def_name == "GenerationParams":  # extra keys are sent to the platform as written
+            assert def_schema["additionalProperties"] is True
+        elif def_schema.get("type") == "object":
             assert def_schema.get("additionalProperties") is False, f"{def_name} missing additionalProperties: false"
 
     blind_judging_yaml = tmp_path / "blind.yaml"

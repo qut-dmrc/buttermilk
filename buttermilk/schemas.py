@@ -268,6 +268,15 @@ class ObservationRecordRef(BaseModel):
     role: str = Field(default="primary", min_length=1)
 
 
+class ContentFilterSettingSent(BaseModel):
+    """A content-filter setting sent with every request to an endpoint, exactly as sent, and who set it."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source: Literal["buttermilk_default", "params"]
+    setting: dict[str, Any]
+
+
 class ResolvedEndpoint(BaseModel):
     """Sanitized endpoint specification captured in RunManifest (no secrets)."""
 
@@ -282,6 +291,10 @@ class ResolvedEndpoint(BaseModel):
     explicit_generation_params: dict[str, Any] | None = None
     reference_fields: list[str] = Field(default_factory=list)
     operational_policy: dict[str, Any] = Field(default_factory=dict)
+    # The content-filter setting sent with each request and who set it: {"source": "buttermilk_default" | "params",
+    # "setting": <exact keys and values sent>}. None means buttermilk sent no setting it recognises (other params are
+    # sent as written and not interpreted), or the manifest predates this field. None never means "filters off".
+    content_filter_setting_sent: ContentFilterSettingSent | None = None
     config_hash: str = Field(min_length=1)
     # Not part of config_hash: updated prices must never block resume. None when the price library has no price.
     prices: EndpointPrices | None = None

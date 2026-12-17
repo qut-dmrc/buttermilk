@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import csv
 import errno
 import gzip
@@ -21,6 +22,7 @@ import fsspec
 import jsonschema
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic.json_schema import JsonValue
 
 from buttermilk.schemas import Record, find_reference_field_paths, strip_reference_fields
 
@@ -160,10 +162,20 @@ def chat_completions_url(base_url: str) -> str:
     return urlunsplit(parts._replace(path=parts.path.rstrip("/") + "/chat/completions"))
 
 
-class GenerationParams(BaseModel):
-    """Explicit researcher-declared LLM generation parameters."""
+# Request keys buttermilk sets itself; params may not override them.
+RESERVED_REQUEST_KEYS = frozenset({"model", "messages", "response_format", "stream"})
+_RESERVED_ENUM: list[JsonValue] = [*sorted(RESERVED_REQUEST_KEYS)]
 
-    model_config = ConfigDict(extra="forbid")
+
+class GenerationParams(BaseModel):
+    """Explicit researcher-declared LLM generation parameters.
+
+    Any key beyond the named fields is sent in the request body exactly as written (nested values included), and is
+    recorded in the manifest and config_hash. Keys buttermilk sets itself (model, messages, response_format, stream) are
+    refused.
+    """
+
+    model_config = ConfigDict(extra="allow", json_schema_extra={"propertyNames": {"not": {"enum": _RESERVED_ENUM}}})
 
     temperature: float = Field(ge=0.0, le=2.0)
     max_tokens: int = Field(ge=1)
@@ -172,6 +184,24 @@ class GenerationParams(BaseModel):
     # No default: unset means the request carries no effort field and the model's own default applies.
     # Sent as top-level reasoning_effort (OpenAI, Vertex) or as reasoning.effort on OpenRouter.
     reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
+
+    @model_validator(mode="after")
+    def _refuse_reserved_keys(self) -> GenerationParams:
+        extras = self.model_extra or {}
+        reserved = sorted(RESERVED_REQUEST_KEYS & set(extras))
+        if reserved:
+            msg = f"params may not set {reserved}: buttermilk sets these itself"
+            raise ValueError(msg)
+        if "${" in json.dumps(extras, default=str):
+            # Extras are sent and recorded as written, so a resolved secret would land in the manifest in clear.
+            msg = "params extra keys may not contain '${...}': they are sent and recorded as written. Use headers for secrets."
+            raise ValueError(msg)
+        return self
+
+    def request_options(self) -> dict[str, Any]:
+        """Exactly what these params put in the request: the named fields that are set, plus every extra key as written."""
+        named = {name: getattr(self, name) for name in type(self).model_fields if getattr(self, name) is not None}
+        return {**named, **copy.deepcopy(self.model_extra or {})}
 
 
 class BackoffConfig(BaseModel):
