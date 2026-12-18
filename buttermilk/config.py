@@ -405,11 +405,31 @@ def resolve_endpoint_api_key(endpoint: LLMEndpoint, *, env: Mapping[str, str] | 
     return None
 
 
+# Endpoint fields that can carry a secret. They stay as ``${VAR}`` templates everywhere a config is held or recorded and
+# are resolved only in memory when a request is built, so a token never reaches the manifest or config_hash.
+ENDPOINT_SECRET_FIELDS = ("base_url", "chat_url", "api_key", "headers")
+# Methodological text (prompts, criteria, system prompt, output schema) is the researcher's wording and is never
+# env-substituted, at the top level or on an endpoint: a literal ``${...}`` in a prompt stays as written.
+METHOD_TEXT_FIELDS = ("prompts", "criteria", "system_prompt", "output_schema")
+
+
 def resolve_config_env(config: CollectConfig, *, env: Mapping[str, str] | None = None) -> CollectConfig:
-    """Return a copy of CollectConfig with all ${ENV_VAR} placeholders resolved strictly in memory."""
+    """Return a copy of CollectConfig with ${ENV_VAR} placeholders resolved in memory, except endpoint secret fields and prompt text.
+
+    The secret fields (``ENDPOINT_SECRET_FIELDS``) are checked to resolve now, so an unset variable fails early, but the
+    template is what is kept. A loaded config run through ``collect`` then records the same endpoint identity and
+    config_hash as the same YAML run from the CLI, and no resolved secret is persisted.
+    """
     environ = env if env is not None else os.environ
     raw = config.model_dump(mode="python")
+    top_kept = {k: raw.pop(k) for k in METHOD_TEXT_FIELDS if k in raw}
+    ep_kept = [{k: ep.pop(k) for k in (*ENDPOINT_SECRET_FIELDS, *METHOD_TEXT_FIELDS) if k in ep} for ep in raw["endpoints"]]
+    # Fail now on a bad or unset secret variable, but keep only the template: the resolved value is discarded.
+    resolve_env_placeholders([{k: v for k, v in kept.items() if k in ENDPOINT_SECRET_FIELDS} for kept in ep_kept], env=environ)
     resolved = resolve_env_placeholders(raw, env=environ)
+    resolved.update(top_kept)
+    for ep, kept in zip(resolved["endpoints"], ep_kept, strict=True):
+        ep.update(kept)
     return CollectConfig.model_validate(resolved)
 
 

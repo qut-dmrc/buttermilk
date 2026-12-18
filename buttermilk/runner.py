@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.metadata
 import platform
@@ -24,6 +25,8 @@ from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 from buttermilk.adapters.openai import OpenAIAdapter, with_default_safety_settings
 from buttermilk.auth import GoogleAuth, auth_method, resolve_auth
 from buttermilk.config import (
+    ENDPOINT_SECRET_FIELDS,
+    METHOD_TEXT_FIELDS,
     BackoffConfig,
     CollectConfig,
     CorpusConfig,
@@ -200,7 +203,8 @@ def _split_override_endpoints(
         raw["endpoints"] = llm_eps
         return llm_eps, custom_wrappers, False
     raw["endpoints"] = [{"id": "__placeholder__", "model": "__placeholder__"}]
-    raw.setdefault("params", {"temperature": 0.0, "max_tokens": 1})
+    if raw.get("params") is None:
+        raw["params"] = {"temperature": 0.0, "max_tokens": 1}
     return [], custom_wrappers, True
 
 
@@ -246,15 +250,15 @@ def _merge_active_settings(
         resolved_c = resolve_env_placeholders(raw_corpus)
         resolved_corpus = CorpusConfig.model_validate(resolved_c) if isinstance(resolved_c, dict) else str(resolved_c)
 
-    # Resolve ${VAR} everywhere except the secret-bearing fields, which stay as templates: base_url, api_key and
+    # Resolve ${VAR} everywhere except the secret-bearing fields and the methodological text, which stay as written: base_url, api_key and
     # headers are resolved only in memory when the request is built, and the manifest and config_hash record the
     # templates, so a token never reaches an output and rotating it does not look like a config change.
-    secret_fields = ("base_url", "chat_url", "api_key", "headers")
+    kept_fields = (*ENDPOINT_SECRET_FIELDS, *METHOD_TEXT_FIELDS)
     resolved_llm_eps = [
         LLMEndpoint.model_validate(
             {
-                **resolve_env_placeholders({k: v for k, v in ep.model_dump().items() if k not in secret_fields}),
-                **{k: getattr(ep, k) for k in secret_fields},
+                **resolve_env_placeholders({k: v for k, v in ep.model_dump().items() if k not in kept_fields}),
+                **{k: getattr(ep, k) for k in kept_fields},
             }
         )
         for ep in final_llm_eps
@@ -288,6 +292,19 @@ def _anchor_local_sink(sink: str | SinkConfig, base_dir: Path) -> str | SinkConf
         return sink
     anchored = str(base_dir / uri) + ("/" if uri.endswith("/") else "")
     return sink.model_copy(update={"uri": anchored}) if isinstance(sink, SinkConfig) else anchored
+
+
+def _require_valid_slice(*, limit: int | None, shard_index: int, shard_count: int) -> None:
+    """Reject a bad limit or shard before anything loads, so records= and a corpus fail the same way."""
+    if shard_count < 1:
+        msg = f"shard_count must be >= 1, got {shard_count}"
+        raise ValueError(msg)
+    if shard_index < 0 or shard_index >= shard_count:
+        msg = f"shard_index must be in [0, {shard_count}), got {shard_index}"
+        raise ValueError(msg)
+    if limit is not None and limit < 0:
+        msg = f"limit must be >= 0, got {limit}"
+        raise ValueError(msg)
 
 
 def _load_active_records(
@@ -334,6 +351,21 @@ def _load_active_records(
             raise ValueError(msg)
         loaded = loaded[:smoke]
     return loaded
+
+
+def _effective_custom_wrapper(
+    wrapper: ObservableWrapper, *, repeats: int, concurrency: int, backoff: BackoffConfig, reference_fields: Sequence[str]
+) -> ObservableWrapper:
+    """A copy of a caller's wrapper with only the runner's decisions applied.
+
+    Copying keeps every constructor argument the caller set (adapter, api_key, redactions, pricing, fn, auth ...).
+    """
+    effective = copy.copy(wrapper)
+    effective.repeats = repeats
+    effective.concurrency = concurrency
+    effective.backoff = backoff
+    effective.reference_fields = tuple(wrapper.reference_fields or reference_fields)
+    return effective
 
 
 def _plan_cells(
@@ -491,19 +523,8 @@ def _plan_cells(
         w_repeats = wrapper.repeats if wrapper.repeats is not None else settings.repeats
         w_concurrency = wrapper.concurrency if wrapper.concurrency is not None else settings.concurrency
         w_backoff = wrapper.backoff or settings.backoff
-        effective_wrapper = ObservableWrapper(
-            endpoint_id=wrapper.endpoint_id,
-            endpoint_kind=wrapper.endpoint_kind,
-            model_alias=wrapper.model_alias,
-            base_url=wrapper.base_url,
-            provider_model_id=wrapper.provider_model_id,
-            headers=wrapper.headers,
-            reference_fields=wrapper.reference_fields or settings.reference_fields,
-            repeats=w_repeats,
-            concurrency=w_concurrency,
-            backoff=w_backoff,
-            fn=wrapper.fn,
-            auth=wrapper.auth,
+        effective_wrapper = _effective_custom_wrapper(
+            wrapper, repeats=w_repeats, concurrency=w_concurrency, backoff=w_backoff, reference_fields=settings.reference_fields
         )
         manifest_endpoints[wrapper.endpoint_id] = ResolvedEndpoint(
             endpoint_kind=wrapper.endpoint_kind,
@@ -801,6 +822,7 @@ async def collect(
 ) -> CollectResult:
     """Execute a stateless observation collection sweep with dry-run, smoke, and backfill."""
     configure_otel_if_enabled()
+    _require_valid_slice(limit=limit, shard_index=shard_index, shard_count=shard_count)
     overrides = {
         "corpus": str(corpus) if isinstance(corpus, Path) else corpus,
         "sink": str(sink) if isinstance(sink, Path) else sink,

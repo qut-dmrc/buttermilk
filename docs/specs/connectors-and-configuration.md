@@ -287,6 +287,8 @@ endpoints:
   - { id: m10, kind: llm, model: deepseek/deepseek-chat }
 ```
 
+`load_config` checks that every `${VAR}` resolves, but endpoint `base_url`, `chat_url`, `api_key` and `headers` keep their `${VAR}` templates (and prompt text is never substituted), so a loaded config passed to `collect` records the same endpoint identity as the CLI and no secret is persisted.
+
 Targeted backfill on pre-resolved records inherits `cfg.repeats` (`5`) so missing `repeat_idx` cells recover cleanly via `backfill=True` without multiplying across all 7 templates x 10 models (`repeats=1` is used only for single-repeat ad-hoc probes) in 9 lines of Python:
 
 ```python
