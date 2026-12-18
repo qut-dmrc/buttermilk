@@ -148,28 +148,28 @@ class ObservationSink:
         return part_path
 
     def _candidate_part_paths(self, fs: Any, base_dir: str, stem: str | None) -> list[str]:
-        patterns: list[str]
+        """List the part files this sink wrote, by listing directories and matching names, never by glob pattern.
+
+        A glob would read ``[``, ``*``, ``?`` or ``{`` in the sink's own path as wildcards, and find nothing (or the
+        wrong files) where writes, which take the path literally, succeeded.
+        """
         if stem is not None:
-            patterns = [
-                posixpath.join(base_dir, f"{stem}.*.jsonl*"),
-                posixpath.join(base_dir, f"{stem}.jsonl*"),
-            ]
+            # A stem sink "study.jsonl" must not pick up a sibling sink's parts such as "study.v2.<run>.part-...".
+            wanted = re.compile(rf"^{re.escape(stem)}(\.[^./]+\.part-\d{{4}}-[0-9a-f]{{8}})?\.jsonl(\.gz)?$")
+            listing = fs.ls(base_dir, detail=True)
         else:
-            patterns = [
-                posixpath.join(base_dir, "observations", "**", "*.jsonl*"),
-                posixpath.join(base_dir, "*.jsonl*"),
-            ]
-        # A stem sink "study.jsonl" must not pick up a sibling sink's parts such as "study.v2.<run>.part-...".
-        own_part = re.compile(rf"^{re.escape(stem)}(\.[^./]+\.part-\d{{4}}-[0-9a-f]{{8}})?\.jsonl(\.gz)?$") if stem is not None else None
+            # A directory sink writes only under observations/run_id=<run>/; a corpus or other .jsonl beside it is not ours.
+            wanted = re.compile(r"\.jsonl(\.gz)?$")
+            parts_dir = posixpath.join(base_dir, "observations")
+            listing = list(fs.find(parts_dir, detail=True).values()) if fs.exists(parts_dir) else []
         found: set[str] = set()
-        for pattern in patterns:
-            # detail=True carries each match's type from the listing, so no extra request per part.
-            for path, info in fs.glob(pattern, detail=True).items():
-                name = posixpath.basename(path)
-                if name.startswith(_TMP_MARKER) or (own_part is not None and not own_part.match(name)):
-                    continue
-                if info["type"] == "file":
-                    found.add(path)
+        for info in listing:
+            path = info["name"]
+            name = posixpath.basename(path)
+            if name.startswith(_TMP_MARKER) or not wanted.search(name):
+                continue
+            if info["type"] == "file":
+                found.add(path)
         return sorted(found)
 
     def read_observations_sync(
@@ -227,7 +227,12 @@ class ObservationSink:
         """Read and validate every RunManifest stored in the sink, keyed by manifest_id."""
         fs, base_dir, _, _ = self._fs_and_layout()
         manifests: dict[str, RunManifest] = {}
-        for path in sorted(fs.glob(posixpath.join(base_dir, "manifests", "manifest_*.json"))):
+        manifests_dir = posixpath.join(base_dir, "manifests")
+        listing = fs.ls(manifests_dir, detail=True) if fs.exists(manifests_dir) else []
+        names = sorted(
+            info["name"] for info in listing if info["type"] == "file" and re.fullmatch(r"manifest_.*\.json", posixpath.basename(info["name"]))
+        )
+        for path in names:
             with fs.open(path, "rb") as fh:
                 manifest = RunManifest.model_validate_json(fh.read())
             manifests[manifest.manifest_id] = manifest

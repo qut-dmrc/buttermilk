@@ -19,6 +19,7 @@ from typing import Any
 
 import anyio
 import httpx
+import pydantic_core
 from genai_prices.data_snapshot import DataSnapshot
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
@@ -644,9 +645,46 @@ class _StreamingObservationWriter:
             if self._due():
                 await self.flush()
 
+    def _serialisable(self, obs: Observation) -> Observation:
+        """Return ``obs`` if it can be written as JSON, else an error row that keeps what could not be written.
+
+        The error row has status "error" (so a resume asks again), carries the serialisation error, and holds the
+        repr of each field that could not be written; every other field is kept as it was. The platform's own value
+        is not altered or dropped silently: the run goes on and the failure is logged.
+        """
+        try:
+            obs.model_dump_json()
+        except (ValueError, TypeError) as exc:  # PydanticSerializationError is a ValueError
+            reason = f"{type(exc).__name__}: {exc}".encode("ascii", "backslashreplace").decode("ascii")
+            update: dict[str, Any] = {"status": "error", "error_type": "unserialisable_observation", "error_class": "other"}
+            update["error_message"] = f"observation could not be written as JSON ({reason}); raw_response holds the repr of what was received"
+            kept: dict[str, str] = {}
+            for name in ("raw_response", "parsed_output", "usage", "tokens"):
+                value = getattr(obs, name)
+                try:
+                    pydantic_core.to_json(value)
+                except (ValueError, TypeError):
+                    kept[name] = repr(value)
+            if "raw_response" in kept:
+                update["raw_response"] = kept.pop("raw_response")
+            elif obs.status == "ok":
+                update["raw_response"] = repr(obs.raw_response)
+            for name, text in kept.items():
+                update[name] = {"unserialisable_repr": text}
+            bad = obs.model_copy(update=update)
+            if obs.status == "error":  # keep the original error as it was, and add this one
+                bad = bad.model_copy(update={"error_message": f"{obs.error_message}; {update['error_message']}"})
+            bad.model_dump_json()  # still unwritable: raises here, failing the run loudly instead of retrying as an outage
+            get_logger(run_id=self._run_id).error("observation_not_serialisable", record_id=obs.record_id, endpoint_id=obs.endpoint_id, error=reason)
+            return bad
+        return obs
+
     async def flush(self, *, final: bool = False) -> None:
         async with self._lock:
             if self._buffer:
+                # Serialise before the retried write: a row that cannot be written as JSON fails the same way every
+                # time, so it must not look like a storage outage and hold up every part behind it.
+                self._buffer = [self._serialisable(obs) for obs in self._buffer]
                 self._unwritten.append((self._next_part, self._buffer))
                 self._next_part += 1
                 self._buffer, self._oldest = [], None

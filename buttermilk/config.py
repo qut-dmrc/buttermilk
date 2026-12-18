@@ -274,7 +274,7 @@ class SinkConfig(BaseModel):
 
     uri: str = Field(min_length=1)
     endpoint_url: str | None = None
-    storage_options: dict[str, str] = Field(default_factory=dict)
+    storage_options: dict[str, Any] = Field(default_factory=dict)  # fsspec options: any JSON value, e.g. anon: true, client_kwargs: {...}
 
 
 class LLMEndpoint(BaseModel):

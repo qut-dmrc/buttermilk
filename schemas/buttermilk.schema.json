@@ -517,9 +517,7 @@
           "title": "Endpoint Url"
         },
         "storage_options": {
-          "additionalProperties": {
-            "type": "string"
-          },
+          "additionalProperties": true,
           "title": "Storage Options",
           "type": "object"
         }
