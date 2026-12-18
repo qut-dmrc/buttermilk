@@ -215,14 +215,25 @@ class _StopRetrying(Exception):  # noqa: N818 - carries the response to hand bac
 class _Retry(Retry):
     """httpx-retries, changed where it does not do what we need; it still decides what is retryable and parses Retry-After.
 
-    - A server's Retry-After is obeyed in full (the library caps it at max_backoff_wait). Without one, each wait is
-      initial_delay_s plus everything waited so far, so the total doubles (jittered): 5, 10, 20, 40 s ... with no
-      upper bound unless total_timeout (max_wait_s) is set. Floats stay finite for any reachable number of waits.
+    - A server's Retry-After is obeyed in full (the library caps it at max_backoff_wait), even above max_delay_s.
+      Without one, the base wait is initial_delay_s doubled once per earlier wait (counted, not derived from elapsed
+      time, so a long Retry-After does not inflate it), capped at max_delay_s: 5, 10, 20, 40, 60, 60 ... s. Each is
+      then jittered down by up to backoff_jitter of itself, so the cap is never exceeded and workers drift apart.
+    - total_timeout (max_wait_s) is a call's whole waiting budget; None means no limit.
     - 429s do not use up `total`, the retries for 408, 5xx, timeouts and network errors (a retried timeout may be
       billed again); they are limited by the wait budget alone.
     - When a budget (total_timeout) is set and the next wait would overrun it, the response or error is handed back
       at once. The library would shorten the wait to what is left and send before the server allowed.
     """
+
+    max_delay_s: float = 60.0
+    waits: int = 0  # waits made so far in this call; carried across the copy increment() makes
+
+    def increment(self) -> Retry:
+        new = super().increment()
+        if isinstance(new, _Retry):
+            new.max_delay_s, new.waits = self.max_delay_s, self.waits
+        return new
 
     def is_exhausted(self) -> bool:
         return False  # decided in asleep, where the failed response is known
@@ -240,13 +251,15 @@ class _Retry(Retry):
             log.waiting(response, wait, waited_s=self.elapsed_sleep + wait)
         await _sleep(wait)
         self.elapsed_sleep += wait
+        self.waits += 1
 
     def _next_wait(self, response: httpx.Response | Exception) -> float:
         retry_after = response.headers.get("Retry-After", "").strip() if isinstance(response, httpx.Response) else ""
         with suppress(ValueError):
             if retry_after and (seconds := self.parse_retry_after(retry_after)) > 0:
                 return seconds
-        return (self.backoff_factor + self.elapsed_sleep) * random.uniform(1 - self.backoff_jitter, 1)
+        base = min(self.max_delay_s, self.backoff_factor * 2 ** min(self.waits, 64))  # the exponent is clamped: floats stay finite
+        return base * random.uniform(1 - self.backoff_jitter, 1)
 
     @staticmethod
     def _stop(response: httpx.Response | Exception, log: _CallLog | None, *, reason: str, **detail: float) -> None:
@@ -370,6 +383,7 @@ def build_http_client(
         backoff_jitter=0.5,
         total_timeout=policy.max_wait_s,
     )
+    retry.max_delay_s = policy.max_delay_s
     limits = httpx.Limits(max_connections=concurrency, max_keepalive_connections=concurrency)
     inner = transport or httpx.AsyncHTTPTransport(limits=limits, socket_options=_KEEPALIVE)
     timeout = httpx.Timeout(connect=policy.connect_timeout_s, read=policy.read_timeout_s, write=None, pool=None)

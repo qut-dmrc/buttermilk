@@ -7,7 +7,6 @@ once, so a Retry-After of minutes is tested exactly without the test taking minu
 
 from __future__ import annotations
 
-import itertools
 import json
 import math
 import socket
@@ -70,42 +69,70 @@ async def test_a_long_retry_after_is_obeyed_in_full(tmp_path: Path, monkeypatch:
     assert failed.response_headers["retry-after"] == "120"
 
 
-async def test_by_default_there_is_no_limit_on_waiting(
+async def test_a_retry_after_above_the_cap_and_the_default_budget_are_both_obeyed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert BackoffConfig().max_wait_s is None
-    with serve(_sequence(_rate_limited("3600"), _rate_limited("3600"), Reply.json(chat_completion("fine")))) as srv:
+    assert (BackoffConfig().max_delay_s, BackoffConfig().max_wait_s) == (60.0, 3600.0)
+    with serve(_sequence(_rate_limited("1800"), _rate_limited("1800"), Reply.json(chat_completion("fine")))) as srv:
         obs = await _one(tmp_path, srv.base_url, BackoffConfig(), monkeypatch)
-    assert (obs.status, clock) == ("ok", [3600.0, 3600.0])
+    assert (obs.status, clock) == ("ok", [1800.0, 1800.0])  # far above max_delay_s: the cap applies to our own waits only
     # One line per 429, before its wait: the platform's message, the wait, and the call's total waited so far.
     logged = [json.loads(line) for line in capsys.readouterr().err.splitlines() if '"attempt_failed"' in line]
     assert [(e["http_status"], e["message"], e["wait_s"], e["waited_s"]) for e in logged] == [
-        (429, "quota exceeded", 3600.0, 3600.0),
-        (429, "quota exceeded", 3600.0, 7200.0),
+        (429, "quota exceeded", 1800.0, 1800.0),
+        (429, "quota exceeded", 1800.0, 3600.0),
     ]
 
 
-async def test_doubling_stays_finite_over_many_tries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]) -> None:
-    replies = [_rate_limited()] * 60 + [Reply.json(chat_completion("fine"))]
+async def test_a_429_loop_without_retry_after_stops_at_the_default_budget_and_is_saved_as_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    with serve(lambda _: _rate_limited()) as srv:  # an exhausted daily quota: 429 for ever, no Retry-After
+        obs = await _one(tmp_path, srv.base_url, BackoffConfig(), monkeypatch)
+    assert (obs.status, obs.error_class, obs.http_status) == ("error", "http", 429)
+    assert sum(clock) <= 3600.0
+    assert len(srv.requests) == len(clock) + 1  # nothing was sent early
+    assert 3600.0 - sum(clock) < 60.0  # it stopped because the next wait (at most 60 s) would not fit
+
+
+async def test_max_wait_s_none_keeps_waiting(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]) -> None:
+    replies = [_rate_limited("3600")] * 3 + [Reply.json(chat_completion("fine"))]
     with serve(_sequence(*replies)) as srv:
-        obs = await _one(tmp_path, srv.base_url, BackoffConfig(initial_delay_s=5.0), monkeypatch)
-    assert (obs.status, len(clock)) == ("ok", 60)
+        obs = await _one(tmp_path, srv.base_url, BackoffConfig(max_wait_s=None), monkeypatch)
+    assert (obs.status, clock) == ("ok", [3600.0] * 3)  # 3 h in all, with no budget
+
+
+async def test_each_wait_without_retry_after_is_capped_and_floats_stay_finite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    replies = [_rate_limited()] * 200 + [Reply.json(chat_completion("fine"))]
+    with serve(_sequence(*replies)) as srv:
+        obs = await _one(tmp_path, srv.base_url, BackoffConfig(initial_delay_s=5.0, max_wait_s=None), monkeypatch)
+    assert (obs.status, len(clock)) == ("ok", 200)
     assert all(math.isfinite(wait) and wait > 0 for wait in clock)
-    assert all(later > earlier for earlier, later in itertools.pairwise(clock))  # each wait is at least the total so far, halved
-    assert sum(clock[:10]) < 2 * 3600  # with initial_delay_s=5: about 1.4 h over the first 10 waits at most
+    assert max(clock) <= 60.0
+    assert all(wait >= 30.0 for wait in clock[4:])  # from the fifth wait the base is the 60 s cap, jittered down by at most half
 
 
-async def test_without_retry_after_waits_double(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]) -> None:
-    replies = [_rate_limited()] * 4 + [Reply.json(chat_completion("fine"))]
+async def test_without_retry_after_waits_double_up_to_the_cap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]) -> None:
+    replies = [_rate_limited()] * 7 + [Reply.json(chat_completion("fine"))]
     with serve(_sequence(*replies)) as srv:
+        obs = await _one(tmp_path, srv.base_url, BackoffConfig(initial_delay_s=5.0, max_delay_s=60.0), monkeypatch)
+    assert obs.status == "ok"
+    assert len(clock) == 7
+    for wait, base in zip(clock, [5.0, 10.0, 20.0, 40.0, 60.0, 60.0, 60.0], strict=True):  # base doubles per wait; jittered down by at most half
+        assert base * 0.5 <= wait <= base
+    assert [a.wait_s for a in obs.failed_attempts or []] == clock
+
+
+async def test_doubling_counts_waits_not_time_so_a_long_retry_after_does_not_inflate_the_next_wait(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, clock: list[float]
+) -> None:
+    with serve(_sequence(_rate_limited("1000"), _rate_limited(), Reply.json(chat_completion("fine")))) as srv:
         obs = await _one(tmp_path, srv.base_url, BackoffConfig(initial_delay_s=5.0), monkeypatch)
     assert obs.status == "ok"
-    assert len(clock) == 4
-    waited = 0.0
-    for wait in clock:  # each wait is initial_delay_s plus all waited so far, jittered down by at most half
-        assert (5.0 + waited) * 0.5 <= wait <= 5.0 + waited
-        waited += wait
-    assert [a.wait_s for a in obs.failed_attempts or []] == clock
+    assert clock[0] == 1000.0
+    assert 5.0 <= clock[1] <= 10.0  # the second wait: base 10 s, not 1005 s
 
 
 async def test_when_the_next_wait_would_overrun_the_budget_the_429_is_saved_at_once(
