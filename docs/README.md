@@ -11,6 +11,7 @@ Authoritative architectural decisions, v2.0 technical specifications, and releas
   - [`connectors-and-configuration.md`](specs/connectors-and-configuration.md): `buttermilk.collect(...)`, flat `$schema`-validated `buttermilk.yaml`, `fsspec` JSONL + `[s3]`/`[gcs]`, serverless runners.
 - [`docs/adr/README.md`](adr/README.md): MADR architectural decision records (`0001` through `0006`).
 - [`docs/plans/v2-release-plan.md`](plans/v2-release-plan.md): Zero-backwards-compatibility v2.0 release plan, cut matrix, probes, and phases.
+- [`docs/ci-and-known-defects.md`](ci-and-known-defects.md): Active CI checks, `dev` branch ruleset notes, and 0.x boundary notes.
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md): Development workflow (`uv`), test markers, coding conventions, and release process.
 
 ## Archival 0.x Design Context
